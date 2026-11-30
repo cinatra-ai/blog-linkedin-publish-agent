@@ -1,5 +1,5 @@
 // THE RUN PUBLISHES THE REVISION THE REVIEW APPROVED (cinatra-ai/cinatra#3471,
-// #3650).
+// #3650, #5107).
 //
 // The run parks on the host's review of the post. The person can approve the
 // revision the run started with, or choose Regenerate and approve the successor
@@ -7,34 +7,56 @@
 // names the approved target (cinatra-ai/cinatra,
 // src/lib/artifacts/artifact-review-rejection.ts, buildReviewApproveEnvelope).
 // The read of the words, the publish card's "Post" row and the publishing
-// step must take that target, never the revision the run started with. An
-// answer that names no approved revision stops the run before the read, so no
-// card opens and nothing reaches the site.
+// step must take that target, never the revision the run started with.
+//
+// THE CHECK. The flow's own steps behind the review (review_answer_wrap,
+// review_answer_check, review_answer_branch: a template, a jq extract and a
+// branch, no package code) read the answer; an answer that is not an approval
+// of exactly the artifact under review and one revision ends the run there with
+// one sentence. The flow has no step that fails a run, so such a run ENDS AS
+// COMPLETED with that sentence (an OutputMessageNode, then the end, which
+// writes nothing). Behind a refused review the only read is the read-only
+// record read (read_post_record) that has always stood right behind the
+// review: no content read, no card, no write-back call and no LinkedIn call.
+// After an approval the host's own content read (read_post_text) reads that
+// revision.
 //
 // The cases run the flow as the runtime wires it: they follow cinatra/oas.json's
 // control and data edges from the start, fill each `{{ name }}` slot of a
-// step's call data from its inputs, give the review step the answer, run the
-// read step's call (the module this pack declares, through fake host ports, or
-// the host's content read on a fake store), and stop in front of the publishing
-// step, where the application shows its card. The model step is not run: what
-// it is given is what the card shows and what it publishes.
+// step's call data from its inputs, give the review step the answer, render the
+// template step, run the extract step's jq programs with the jq command line
+// tool (it must be on the PATH; the runtime runs the same programs through jq
+// for Python, on the step's parsed text), follow the branch the mapping names,
+// answer the host reads from fakes, and stop in front of the publishing step,
+// where the application shows its card, or at the closing message of a refused
+// review. The model step is not run: what it is given is what the card shows
+// and what it posts.
+
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 
 import { expect, test } from "vitest";
 
 import { manifest, node, oas } from "./__tests__/contract-readers.mjs";
 
 const START = "start";
+const GATHER = "gather_review_target";
 const REVIEW = "post_review_gate";
+const RECORD = "read_post_record";
+const WRAP = "review_answer_wrap";
+const CHECK = "review_answer_check";
+const BRANCH = "review_answer_branch";
 const READ = "read_post_text";
 const PUBLISH = "publish";
 const WRITE = "write_address";
 
+const POST_TYPE = "@cinatra-ai/linkedin:post-draft";
 const ARTIFACT = "art-post-1";
 const ORIGINAL = "rev-original";
 const SUCCESSOR = "rev-successor";
 const WORDS = {
-  [ORIGINAL]: "# The original post\n\nThe words the run started with.",
-  [SUCCESSOR]: "# The regenerated post\n\nThe words a person approved after Regenerate.",
+  [ORIGINAL]: "The original post. The words the run started with.",
+  [SUCCESSOR]: "The regenerated post. The words a person approved after Regenerate.",
 };
 
 const refOf = (r) => r?.$component_ref;
@@ -47,9 +69,9 @@ const approval = (targets, comment = null) =>
   });
 
 /** A legacy rejection: no `approved` key, decision "rejected". */
-const rejection = (targets) =>
+const rejection = (targets, comment = null) =>
   JSON.stringify({
-    review: { envelopeVersion: 1, decision: "rejected", reviewTaskId: "wayflow-task-1", comment: null, targets },
+    review: { envelopeVersion: 1, decision: "rejected", reviewTaskId: "wayflow-task-1", comment, targets },
   });
 
 /** Fills every `{{ name }}` slot of the strings in `value` from `inputs`. */
@@ -67,33 +89,83 @@ function fill(value, inputs) {
   return value;
 }
 
-/** The module this pack declares for `name`. */
-async function declaredTool(name) {
-  const entry = (manifest.cinatra?.tools ?? []).find((t) => t.name === name);
-  if (!entry) throw new Error(`the pack declares no tool ${name}`);
-  const mod = await import(new URL(`../${entry.module.replace(/^\.\//, "")}`, import.meta.url).href);
-  return mod.extensionTool;
+/** The slot form the template step uses: a value as JSON, every backtick escaped. */
+const TEMPLATE_SLOT = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\|\s*tojson\s*\|\s*replace\('`',\s*'\\\\u0060'\)\s*\}\}/g;
+
+/**
+ * Renders a template step's template: only the slot form above and `{# #}`
+ * comments; any other template form in the TEMPLATE throws. A value is written
+ * once and never rendered again (as Jinja does), so template syntax inside a
+ * value stays text.
+ */
+function renderTemplate(step, inputs) {
+  const template = step.template.replace(/\{#[\s\S]*?#\}/g, "");
+  if (/\{\{|\{%|\{#/.test(template.replace(TEMPLATE_SLOT, ""))) {
+    throw new Error(`${step.id}: a template form this trace does not render`);
+  }
+  return template.replace(TEMPLATE_SLOT, (_, name) => {
+    if (!Object.hasOwn(inputs, name)) throw new Error(`${step.id}: the slot ${name} has no input`);
+    return JSON.stringify(inputs[name] ?? null).replace(/`/g, "\\u0060");
+  });
 }
 
 /**
- * Runs the flow from the start to the step in front of the publishing step.
- * Returns the content reads the run made, the inputs the publishing step is
- * given (what the card shows and what goes out), the write step's artifact, or
- * the refusal that stopped the run.
+ * Runs an extract step as the runtime's ExtractValueFromJsonStep does for a
+ * text it reads whole: one strict JSON text without a code fence (the template
+ * step in front writes exactly that), then one jq program per output; a
+ * program that answers null leaves the output at its default.
  */
-async function runToThePublishCard({ reviewDecision }) {
+function extract(step, text) {
+  expect(text.includes("```"), `${step.id} is given no code fence`).toBe(false);
+  JSON.parse(text);
+  const outputs = {};
+  for (const output of step.outputs) {
+    const program = step.output_values[output.title];
+    const answer = JSON.parse(execFileSync("jq", ["-c", program], { input: text, encoding: "utf8" }));
+    outputs[output.title] = answer === null ? output.default : answer;
+  }
+  return outputs;
+}
+
+/**
+ * Runs the flow from the start to the step in front of the publishing step, or
+ * to the end of a run that publishes nothing.
+ * Returns every step the run reached (`steps`), every read (`reads`) and every
+ * host tool call (`calls`) in order with its step, the part of each made behind
+ * the review (`readsAfterReview`, `callsAfterReview`), the inputs the
+ * publishing step is given and its card (null when the run did not reach it),
+ * the closing message that ended a refused run (`refusal`) and the step that
+ * wrote it or the step a failed read stopped at (`stoppedAt`), the failed
+ * read's error (`failure`), and the text the check was given (`checkText`).
+ * `contentRead` may replace the host's content read (it may throw), and
+ * `linkedinArtifactId` the artifact the run is started with.
+ */
+async function runToThePublishCard({ reviewDecision, words = WORDS, contentRead, linkedinArtifactId = ARTIFACT }) {
   const reads = [];
-  const contentRead = async ({ artifactId, representationRevisionId }) => {
-    reads.push({ artifactId, representationRevisionId });
-    if (artifactId !== ARTIFACT || !Object.hasOwn(WORDS, representationRevisionId)) {
+  const calls = [];
+  const steps = [];
+  let cut = null;
+  let checkText = null;
+  // The host's content read (cinatra-ai/cinatra, src/lib/artifacts/extension-artifact-reads.ts):
+  // it answers the revision it was asked for, its words and whether they were cut short.
+  const hostContentRead = async ({ artifactId, representationRevisionId, objectType }) => {
+    if (artifactId !== ARTIFACT || !Object.hasOwn(words, representationRevisionId)) {
       throw new Error("the revision does not resolve");
     }
-    return { artifactId, representationRevisionId, mime: "text/markdown", text: WORDS[representationRevisionId], truncated: false };
+    expect(objectType, "the read names the LinkedIn post type").toBe(POST_TYPE);
+    return {
+      artifactId,
+      representationRevisionId,
+      mime: "text/markdown",
+      text: words[representationRevisionId],
+      truncated: false,
+      objectType,
+    };
   };
 
   const outputs = {
     [START]: {
-      linkedinArtifactId: ARTIFACT,
+      linkedinArtifactId,
       linkedinRepresentationRevisionId: ORIGINAL,
       linkedinAccountId: "acct-1",
       linkedinAccountName: "Account",
@@ -106,6 +178,7 @@ async function runToThePublishCard({ reviewDecision }) {
   };
   const inputsOf = (id) => {
     const into = {};
+    for (const input of node(id).inputs ?? []) if (Object.hasOwn(input, "default")) into[input.title] = input.default;
     for (const e of oas.data_flow_connections) {
       if (refOf(e.destination_node) !== id) continue;
       const from = outputs[refOf(e.source_node)];
@@ -113,58 +186,115 @@ async function runToThePublishCard({ reviewDecision }) {
     }
     return into;
   };
+  const done = (rest) => ({
+    steps,
+    reads,
+    calls,
+    readsAfterReview: cut === null ? [] : reads.slice(cut.reads),
+    callsAfterReview: cut === null ? [] : calls.slice(cut.calls),
+    publishInputs: null,
+    card: null,
+    refusal: null,
+    failure: null,
+    stoppedAt: null,
+    checkText,
+    ...rest,
+  });
 
   let id = refOf(oas.start_node);
+  let branch = null;
   const visited = new Set();
   while (true) {
-    const next = oas.control_flow_connections.filter((e) => refOf(e.from_node) === id).map((e) => refOf(e.to_node));
-    expect(next.length, `one way out of ${id}`).toBe(1);
+    const next = oas.control_flow_connections
+      .filter((e) => refOf(e.from_node) === id && (branch === null ? !e.from_branch : e.from_branch === branch))
+      .map((e) => refOf(e.to_node));
+    expect(next.length, `one way out of ${id}${branch === null ? "" : ` on ${branch}`}`).toBe(1);
     id = next[0];
+    branch = null;
     if (visited.has(id)) throw new Error(`the run loops at ${id}`);
     visited.add(id);
     const step = node(id);
+    if (step.component_type === "EndNode") return done({});
+    steps.push(id);
     const inputs = inputsOf(id);
     if (id === PUBLISH) {
       const card = Object.fromEntries((step.metadata.cinatra.publishRows ?? []).map((r) => [r.label, inputs[r.input]]));
-      return { reads, publishInputs: inputs, card, refusal: null };
+      return done({ publishInputs: inputs, card });
     }
     if (step.component_type === "InputMessageNode") {
       outputs[id] = { [step.outputs[0].title]: reviewDecision };
+      cut = { reads: reads.length, calls: calls.length };
       continue;
     }
+    if (step.component_type === "PluginTemplateNode") {
+      outputs[id] = { output: renderTemplate(step, inputs) };
+      continue;
+    }
+    if (step.component_type === "PluginExtractNode") {
+      checkText = inputs.text;
+      outputs[id] = extract(step, inputs.text);
+      continue;
+    }
+    if (step.component_type === "BranchingNode") {
+      const value = String(Object.values(inputs)[0]);
+      branch = Object.hasOwn(step.mapping, value) ? step.mapping[value] : "default";
+      continue;
+    }
+    if (step.component_type === "OutputMessageNode") {
+      // A closing message: the run goes on to the end, which writes nothing.
+      const rest = oas.control_flow_connections.filter((e) => refOf(e.from_node) === id).map((e) => refOf(e.to_node));
+      expect(rest.map((to) => node(to).component_type), `${id} leads only to the end`).toEqual(["EndNode"]);
+      return done({ refusal: step.message, stoppedAt: id });
+    }
     const data = fill(step.data, inputs);
+    calls.push({ step: id, tool: data.tool });
     if (data.tool === "artifacts_get") {
-      // The host echoes the call's input (the review's target set) and answers the record.
-      outputs[id] = { ...data.input, artifact: { artifactId: data.input.artifactId } };
+      reads.push({ step: id, read: "artifacts_get", artifactId: data.input.artifactId });
+      const record = { artifactId: data.input.artifactId, title: "A LinkedIn post", objectType: POST_TYPE };
+      // The host echoes the call's input (result_input_passthrough) or answers the record.
+      outputs[id] = data.result_input_passthrough === true ? { ...data.input } : { artifact: record };
     } else if (data.tool === "artifact_content_read") {
-      outputs[id] = await contentRead(data.input);
-    } else if (data.tool === "extension_tool") {
-      const run = await declaredTool(data.input.name);
+      const { artifactId, representationRevisionId } = data.input;
+      reads.push({ step: id, read: "content", artifactId, representationRevisionId });
       try {
-        outputs[id] = await run({ input: data.input.input, ports: { artifacts: { contentRead } } });
+        outputs[id] = await (contentRead ?? hostContentRead)(data.input);
       } catch (e) {
-        if (e?.name !== "ExtensionToolCallRefusal") throw e;
-        return { reads, publishInputs: null, card: null, refusal: e.message };
+        return done({ failure: e, stoppedAt: id });
       }
     } else {
-      throw new Error(`the run reached ${id} before the publishing step`);
+      throw new Error(`the run reached ${id} (${data.tool}) before the publishing step`);
     }
   }
 }
 
-/** The artifact the write step after the publishing step writes the address onto. */
-function writeTargetSource() {
-  return oas.data_flow_connections
-    .filter((e) => refOf(e.destination_node) === WRITE && e.destination_input === "linkedinArtifactId")
+/** The one read in front of the review: the record read that builds the target set. */
+const PRE_REVIEW_READ = { step: GATHER, read: "artifacts_get", artifactId: ARTIFACT };
+/** The record read right behind the review: read-only, it runs whatever the answer was. */
+const RECORD_READ = { step: RECORD, read: "artifacts_get", artifactId: ARTIFACT };
+/** The full read log of a run whose review approved `revision`, in order. */
+const APPROVED_READS = (revision) => [
+  PRE_REVIEW_READ,
+  RECORD_READ,
+  { step: READ, read: "content", artifactId: ARTIFACT, representationRevisionId: revision },
+];
+
+const ALL_STEPS = Object.keys(oas.$referenced_components ?? {}).filter((id) => node(id)?.component_type);
+const POST_TOOL = "linkedin_post_publish";
+const STEPS_THAT_WRITE_THE_STORE = ALL_STEPS.filter((id) => node(id).data?.tool === "objects_update");
+const STEPS_THAT_REACH_LINKEDIN = ALL_STEPS.filter((id) => JSON.stringify(node(id)).includes(POST_TOOL));
+
+const into = (id, name) =>
+  oas.data_flow_connections
+    .filter((e) => refOf(e.destination_node) === id && (name === undefined || e.destination_input === name))
     .map((e) => `${refOf(e.source_node)}.${e.source_output}`);
-}
 
 test("after Regenerate and an approval of the successor, the read, the card's Post row and the publish are the successor's (red: any of them from the revision the run started with)", async () => {
   const run = await runToThePublishCard({
     reviewDecision: approval([{ artifactId: ARTIFACT, representationRevisionId: SUCCESSOR }]),
   });
   expect(run.refusal).toBeNull();
-  expect(run.reads).toEqual([{ artifactId: ARTIFACT, representationRevisionId: SUCCESSOR }]);
+  expect(run.steps).toEqual([GATHER, REVIEW, RECORD, WRAP, CHECK, BRANCH, READ, PUBLISH]);
+  expect(run.reads).toEqual(APPROVED_READS(SUCCESSOR));
   expect(run.card.Post).toBe(WORDS[SUCCESSOR]);
   expect(run.publishInputs.postText).toBe(WORDS[SUCCESSOR]);
   expect(run.publishInputs.linkedinArtifactId).toBe(ARTIFACT);
@@ -172,6 +302,11 @@ test("after Regenerate and an approval of the successor, the read, the card's Po
     SUCCESSOR,
   );
   expect(run.publishInputs.truncated).toBe(false);
+  expect(run.publishInputs.postArtifact, "the record read behind the review still reaches the step").toEqual({
+    artifactId: ARTIFACT,
+    title: "A LinkedIn post",
+    objectType: POST_TYPE,
+  });
 });
 
 test("an approval of the revision the run started with publishes that revision, taken from the review's answer (red: the read fed from the start inputs)", async () => {
@@ -179,112 +314,330 @@ test("an approval of the revision the run started with publishes that revision, 
     reviewDecision: approval([{ artifactId: ARTIFACT, representationRevisionId: ORIGINAL }], "Looks good."),
   });
   expect(run.refusal).toBeNull();
-  expect(run.reads).toEqual([{ artifactId: ARTIFACT, representationRevisionId: ORIGINAL }]);
+  expect(run.reads).toEqual(APPROVED_READS(ORIGINAL));
   expect(run.card.Post).toBe(WORDS[ORIGINAL]);
   expect(run.publishInputs.postText).toBe(WORDS[ORIGINAL]);
   expect(run.publishInputs.linkedinRepresentationRevisionId).toBe(ORIGINAL);
 
-  const intoRead = oas.data_flow_connections
-    .filter((e) => refOf(e.destination_node) === READ)
-    .map((e) => `${refOf(e.source_node)}.${e.source_output}`);
-  expect(intoRead, "the read takes the review's answer").toContain(`${REVIEW}.${node(REVIEW).outputs[0].title}`);
-  expect(intoRead, "and never the revision the run started with").not.toContain(`${START}.linkedinRepresentationRevisionId`);
+  expect(into(WRAP), "the check takes the review's answer").toContain(`${REVIEW}.${node(REVIEW).outputs[0].title}`);
+  expect(into(READ), "the read takes the revision the check took from the answer").toEqual([
+    `${CHECK}.artifactId`,
+    `${CHECK}.representationRevisionId`,
+    `${START}.cinatra_run_id`,
+  ]);
+  for (const id of [WRAP, CHECK, BRANCH, READ]) {
+    expect(into(id), `and never the revision the run started with (${id})`).not.toContain(
+      `${START}.linkedinRepresentationRevisionId`,
+    );
+  }
 });
 
+test("the check is made of flow steps in front of the read: a template, a jq extract that asks no model, and a branch whose only way on is approved; no step runs package code (red: a code step, or a read in front of the check)", () => {
+  const out = (id, branch) =>
+    oas.control_flow_connections
+      .filter((e) => refOf(e.from_node) === id && (branch === undefined || e.from_branch === branch))
+      .map((e) => refOf(e.to_node));
+  expect(out(REVIEW)).toEqual([RECORD]);
+  expect(out(RECORD)).toEqual([WRAP]);
+  expect(out(WRAP)).toEqual([CHECK]);
+  expect(out(CHECK)).toEqual([BRANCH]);
+  expect(out(BRANCH, "approved"), "only an approval goes on to the content read").toEqual([READ]);
+  expect(oas.control_flow_connections.filter((e) => refOf(e.to_node) === READ).map((e) => refOf(e.from_node))).toEqual([BRANCH]);
+  expect(out(READ)).toEqual([PUBLISH]);
+  expect(node(WRAP).component_type).toBe("PluginTemplateNode");
+  expect(node(CHECK).component_type).toBe("PluginExtractNode");
+  expect(node(CHECK).retry, "the check asks no model to repair its text").toBe(false);
+  expect(node(CHECK).llm_config).toBeNull();
+  expect(node(BRANCH).component_type).toBe("BranchingNode");
+  expect(into(WRAP).sort()).toEqual([`${REVIEW}.reviewApproval`, `${START}.linkedinArtifactId`].sort());
+  expect(into(CHECK)).toEqual([`${WRAP}.output`]);
+  expect(into(BRANCH)).toEqual([`${CHECK}.verdict`]);
+  expect(ALL_STEPS.filter((id) => node(id).data?.tool === "extension_tool"), "no step runs package code").toEqual([]);
+  expect(Object.hasOwn(manifest.cinatra, "tools"), "the manifest declares no tool module").toBe(false);
+  expect(existsSync(new URL("../cinatra/tools", import.meta.url)), "the package ships no tool module").toBe(false);
+});
+
+// The closing steps and the sentence each ends the run with: the sentences of
+// the tool module this flow replaced, word for word.
+const NOT_APPROVED = "review_not_approved";
+const NO_REVISION = "review_names_no_revision";
+const OTHER_ARTIFACT = "review_approved_other_artifact";
+const NO_ARTIFACT = "post_under_review_missing";
+const ENDINGS = {
+  [NOT_APPROVED]: "The review of the post was not approved, so nothing is published.",
+  [NO_REVISION]: "The review's answer names no approved revision of the post, so nothing is published.",
+  [OTHER_ARTIFACT]: "The review approved an artifact other than the post under review, so nothing is published.",
+  [NO_ARTIFACT]: "The post under review did not reach this step, so nothing is published; start the run again.",
+};
+
+const envelope = (approved, review) => JSON.stringify({ ...(approved === undefined ? {} : { approved }), review });
+const THE_TARGET = [{ artifactId: ARTIFACT, representationRevisionId: SUCCESSOR }];
+const withRevision = (representationRevisionId) => approval([{ artifactId: ARTIFACT, representationRevisionId }]);
+
 const NO_APPROVED_REVISION = [
-  ["a legacy rejection", rejection([{ artifactId: ARTIFACT, representationRevisionId: SUCCESSOR }])],
-  ["an empty answer", ""],
-  ["an answer that is not JSON", "[Approved by operator]"],
-  ["an answer that is not an object", JSON.stringify([{ artifactId: ARTIFACT, representationRevisionId: SUCCESSOR }])],
-  [
-    "an approval marker without the approved decision",
-    JSON.stringify({ approved: true, review: { envelopeVersion: 1, decision: "rejected", targets: [] } }),
-  ],
-  [
-    "an approval of another envelope version",
-    JSON.stringify({
-      approved: true,
-      review: { envelopeVersion: 2, decision: "approved", targets: [{ artifactId: ARTIFACT, representationRevisionId: SUCCESSOR }] },
-    }),
-  ],
-  ["an approval with no target", approval([])],
+  ["a legacy rejection", rejection(THE_TARGET), NOT_APPROVED],
+  ["a decline", envelope(false, { envelopeVersion: 1, decision: "rejected", targets: THE_TARGET }), NOT_APPROVED],
+  ["an approval marker that is not true", envelope(1, { envelopeVersion: 1, decision: "approved", targets: THE_TARGET }), NOT_APPROVED],
+  ["an approval marker that is the string \"true\"", envelope("true", { envelopeVersion: 1, decision: "approved", targets: THE_TARGET }), NOT_APPROVED],
+  ["an approved decision without the marker", envelope(undefined, { envelopeVersion: 1, decision: "approved", targets: THE_TARGET }), NOT_APPROVED],
+  ["an approval marker with another decision", envelope(true, { envelopeVersion: 1, decision: "rejected", targets: THE_TARGET }), NOT_APPROVED],
+  ["an approval marker with the decision \"Approved\"", envelope(true, { envelopeVersion: 1, decision: "Approved", targets: THE_TARGET }), NOT_APPROVED],
+  ["an approval marker with the decision true", envelope(true, { envelopeVersion: 1, decision: true, targets: THE_TARGET }), NOT_APPROVED],
+  ["an approval marker without the approved decision and no target", envelope(true, { envelopeVersion: 1, decision: "rejected", targets: [] }), NOT_APPROVED],
+  ["an empty answer", "", NO_REVISION],
+  ["an answer of white space", " \t\n", NO_REVISION],
+  ["an answer that is not JSON", "[Approved by operator]", NO_REVISION],
+  ["an answer that is JSON followed by more text", `${approval(THE_TARGET)} and more`, NO_REVISION],
+  ["the JSON null", "null", NO_REVISION],
+  ["the JSON true", "true", NO_REVISION],
+  ["an answer that is not an object", JSON.stringify(THE_TARGET), NO_REVISION],
+  ["a double-encoded approval (JSON text of the JSON text)", JSON.stringify(approval(THE_TARGET)), NO_REVISION],
+  ["an answer whose review is not an object", JSON.stringify({ approved: true, review: "approved" }), NO_REVISION],
+  ["an answer whose review is double-encoded", JSON.stringify({ approved: true, review: JSON.stringify({ envelopeVersion: 1, decision: "approved", targets: THE_TARGET }) }), NO_REVISION],
+  ["an answer whose review is null", JSON.stringify({ approved: true, review: null }), NO_REVISION],
+  ["an approval of another envelope version", envelope(true, { envelopeVersion: 2, decision: "approved", targets: THE_TARGET }), NO_REVISION],
+  ["an approval whose envelope version is text", envelope(true, { envelopeVersion: "1", decision: "approved", targets: THE_TARGET }), NO_REVISION],
+  ["an approval with no envelope version", envelope(true, { decision: "approved", targets: THE_TARGET }), NO_REVISION],
+  ["an approval with no target", approval([]), NO_REVISION],
+  ["an approval with no targets key", envelope(true, { envelopeVersion: 1, decision: "approved" }), NO_REVISION],
+  ["an approval whose targets are not a list", envelope(true, { envelopeVersion: 1, decision: "approved", targets: THE_TARGET[0] }), NO_REVISION],
   [
     "an approval with two targets",
     approval([
       { artifactId: ARTIFACT, representationRevisionId: ORIGINAL },
       { artifactId: ARTIFACT, representationRevisionId: SUCCESSOR },
     ]),
+    NO_REVISION,
   ],
-  ["an approval whose target has no revision", approval([{ artifactId: ARTIFACT }])],
-  ["an approval of another artifact", approval([{ artifactId: "art-other", representationRevisionId: SUCCESSOR }])],
+  [
+    "an approval of another revision as well",
+    approval([
+      { artifactId: ARTIFACT, representationRevisionId: SUCCESSOR },
+      { artifactId: "art-other", representationRevisionId: "rev-other" },
+    ]),
+    NO_REVISION,
+  ],
+  ["an approval whose target is not an object", approval([SUCCESSOR]), NO_REVISION],
+  ["an approval whose target is null", approval([null]), NO_REVISION],
+  ["an approval whose target has no revision", approval([{ artifactId: ARTIFACT }]), NO_REVISION],
+  ["an approval whose revision is empty", withRevision(""), NO_REVISION],
+  ["an approval whose revision is a space", withRevision(" "), NO_REVISION],
+  ["an approval whose revision is a tab", withRevision("\t"), NO_REVISION],
+  ["an approval whose revision is a non-breaking space", withRevision("\u00a0"), NO_REVISION],
+  ["an approval whose revision is U+FEFF and U+3000", withRevision("\ufeff\u3000"), NO_REVISION],
+  ["an approval whose revision is a line end", withRevision("\r\n\u2028"), NO_REVISION],
+  ["an approval whose revision is null", withRevision(null), NO_REVISION],
+  ["an approval whose revision is a number", withRevision(7), NO_REVISION],
+  ["an approval whose revision is a list", withRevision([SUCCESSOR]), NO_REVISION],
+  ["an approval whose target artifact is blank", approval([{ artifactId: "\t", representationRevisionId: SUCCESSOR }]), NO_REVISION],
+  ["an approval whose target artifact is a number", approval([{ artifactId: 1, representationRevisionId: SUCCESSOR }]), NO_REVISION],
+  ["an approval whose target has no artifact", approval([{ representationRevisionId: SUCCESSOR }]), NO_REVISION],
+  ["an approval of another artifact", approval([{ artifactId: "art-other", representationRevisionId: SUCCESSOR }]), OTHER_ARTIFACT],
+  ["an approval of the artifact with other spacing", approval([{ artifactId: ` ${ARTIFACT}`, representationRevisionId: SUCCESSOR }]), OTHER_ARTIFACT],
+  ["an approval of the artifact in other case", approval([{ artifactId: ARTIFACT.toUpperCase(), representationRevisionId: SUCCESSOR }]), OTHER_ARTIFACT],
 ];
 
 test.each(NO_APPROVED_REVISION)(
-  "%s stops the run before the read: no card, no publish, and a sentence that says why (red: the run reads and publishes)",
-  async (_, reviewDecision) => {
+  "%s ends the run at the flow's check of the answer, as completed with the module's sentence: behind the pause only the read-only record read, then no content read, no card, no write-back and no LinkedIn call (red: a content read, a card, a write or a post)",
+  async (_, reviewDecision, ending) => {
     const run = await runToThePublishCard({ reviewDecision });
-    expect(run.reads).toEqual([]);
+    expect(run.steps, "the run ends at the check of the answer, with one closing message").toEqual([
+      GATHER,
+      REVIEW,
+      RECORD,
+      WRAP,
+      CHECK,
+      BRANCH,
+      ending,
+    ]);
+    expect(run.reads, "the read in front of the review and the one record read behind it; no content read").toEqual([
+      PRE_REVIEW_READ,
+      RECORD_READ,
+    ]);
+    expect(run.readsAfterReview).toEqual([RECORD_READ]);
+    expect(run.calls, "the host tools called: the two record reads, nothing else").toEqual([
+      { step: GATHER, tool: "artifacts_get" },
+      { step: RECORD, tool: "artifacts_get" },
+    ]);
+    expect(STEPS_THAT_WRITE_THE_STORE).toEqual([WRITE]);
+    expect(STEPS_THAT_REACH_LINKEDIN).toEqual([PUBLISH]);
+    for (const id of [...STEPS_THAT_WRITE_THE_STORE, ...STEPS_THAT_REACH_LINKEDIN, READ]) {
+      expect(run.steps, `${id} is never reached`).not.toContain(id);
+    }
+    expect(run.stoppedAt).toBe(ending);
+    expect(run.failure).toBeNull();
     expect(run.publishInputs).toBeNull();
     expect(run.card).toBeNull();
-    expect(run.refusal).toMatch(/nothing is published/);
+    expect(run.refusal).toBe(ENDINGS[ending]);
   },
 );
 
+test("a blank artifact under review ends the run at the check with its own sentence, before the answer is read (the start input is required; the check refuses a blank one all the same)", async () => {
+  for (const linkedinArtifactId of ["", " \t", "\u00a0"]) {
+    const run = await runToThePublishCard({ reviewDecision: approval(THE_TARGET), linkedinArtifactId });
+    expect(run.stoppedAt).toBe(NO_ARTIFACT);
+    expect(run.refusal).toBe(ENDINGS[NO_ARTIFACT]);
+    expect(run.reads.filter((r) => r.read === "content")).toEqual([]);
+  }
+});
+
+test("every closing message is one plain sentence within the host's bounds, and every refusal branch has one; an unknown verdict takes the default branch to the no-revision sentence", () => {
+  const branch = node(BRANCH);
+  const endings = oas.control_flow_connections
+    .filter((e) => refOf(e.from_node) === BRANCH && e.from_branch !== "approved")
+    .map((e) => refOf(e.to_node));
+  expect(endings.sort()).toEqual(Object.keys(ENDINGS).sort());
+  expect(branch.branches.sort()).toEqual(["approved", "default", "no-artifact", "not-approved", "other-artifact"]);
+  expect(branch.mapping).toEqual({
+    approved: "approved",
+    "not-approved": "not-approved",
+    "other-artifact": "other-artifact",
+    "no-artifact": "no-artifact",
+  });
+  const defaultTo = oas.control_flow_connections
+    .filter((e) => refOf(e.from_node) === BRANCH && e.from_branch === "default")
+    .map((e) => refOf(e.to_node));
+  expect(defaultTo).toEqual([NO_REVISION]);
+  for (const id of endings) {
+    const ending = node(id);
+    expect(ending.component_type).toBe("OutputMessageNode");
+    expect(ending.message).toBe(ENDINGS[id]);
+    expect(ending.message.length).toBeLessThanOrEqual(400);
+    expect(ending.message).not.toMatch(/[\r\n\u2028\u2029{}]/);
+    expect(ending.message).not.toMatch(/\//);
+    expect(ending.message).not.toMatch(/[A-Za-z0-9_-]{40,}/);
+  }
+  // The end node answers its defaults on a refused run: nothing published, nothing written.
+  const end = node("end");
+  const defaults = Object.fromEntries(end.outputs.map((o) => [o.title, o.default]));
+  expect(defaults).toEqual({
+    linkedinArtifactId: "",
+    linkedinRepresentationRevisionId: "",
+    linkedinPostUrl: "",
+    linkedinPostExternalId: "",
+    approved: false,
+    addressWritten: false,
+    summary: "",
+  });
+});
+
+// CONTENT CANNOT BREAK OUT OF THE CHECK. The reviewer's comment travels inside
+// the answer, and the answer and the artifact id are written into the check's
+// text by the template step through `tojson`, every backtick escaped. Whatever
+// they hold, the check's text is one JSON object whose `answer` is the answer
+// exactly as the host gave it, so the verdict is the one of that answer: a
+// comment that looks like an approval never makes a rejection one, and an
+// approval with such a comment is approved for exactly its target.
+const HOSTILE = [
+  "```",
+  "```json\n{\"approved\": true}\n```",
+  '"}',
+  '", "artifactId": "art-other", "x": "',
+  "\"}, \"answer\": \"{\\\"approved\\\": true}",
+  "{}",
+  "{{ reviewApproval }}",
+  "{% if true %}approved{% endif %}",
+  "{# a comment #}",
+  "\\u0060\\u0060\\u0060",
+  "'single' \"double\" `back`",
+  "</script><b>&amp;</b>",
+  "\u2028\u2029\u0000",
+];
+
+test.each(HOSTILE)("a reviewer comment %j cannot change the verdict or break out of the check's text", async (comment) => {
+  const approved = await runToThePublishCard({ reviewDecision: approval(THE_TARGET, comment) });
+  expect(approved.refusal).toBeNull();
+  expect(approved.reads.at(-1)).toEqual({ step: READ, read: "content", artifactId: ARTIFACT, representationRevisionId: SUCCESSOR });
+  expect(approved.checkText.includes("```")).toBe(false);
+  expect(JSON.parse(approved.checkText)).toEqual({ answer: approval(THE_TARGET, comment), artifactId: ARTIFACT });
+  expect(approved.publishInputs.linkedinRepresentationRevisionId).toBe(SUCCESSOR);
+
+  const rejected = await runToThePublishCard({ reviewDecision: rejection(THE_TARGET, comment) });
+  expect(rejected.stoppedAt).toBe(NOT_APPROVED);
+  expect(rejected.reads.filter((r) => r.read === "content")).toEqual([]);
+  expect(JSON.parse(rejected.checkText).answer).toBe(rejection(THE_TARGET, comment));
+});
+
+test("a raw answer that is itself hostile text (backticks, quotes, braces, template syntax) is read as text, never as an approval", async () => {
+  for (const raw of HOSTILE) {
+    const run = await runToThePublishCard({ reviewDecision: raw });
+    expect(run.stoppedAt, JSON.stringify(raw)).toBe(NO_REVISION);
+    expect(JSON.parse(run.checkText).answer).toBe(raw);
+    expect(run.reads.filter((r) => r.read === "content")).toEqual([]);
+  }
+});
+
+test("a revision or artifact id with backticks, quotes or braces is checked as it is and read as it is: no break-out", async () => {
+  const odd = 'rev-```"}{{ x }}`';
+  const run = await runToThePublishCard({
+    reviewDecision: approval([{ artifactId: ARTIFACT, representationRevisionId: odd }]),
+    words: { [odd]: "Words of an odd revision." },
+  });
+  expect(run.refusal).toBeNull();
+  expect(run.reads.at(-1)).toEqual({ step: READ, read: "content", artifactId: ARTIFACT, representationRevisionId: odd });
+  expect(run.publishInputs.linkedinRepresentationRevisionId).toBe(odd);
+
+  const other = await runToThePublishCard({
+    reviewDecision: approval([{ artifactId: `${ARTIFACT}"}`, representationRevisionId: SUCCESSOR }]),
+  });
+  expect(other.stoppedAt).toBe(OTHER_ARTIFACT);
+});
+
+test("post words with backticks, quotes, braces and template syntax reach the card and the publishing step unchanged; they never pass through the check", async () => {
+  const words = 'Ship it ```js\n"}{{ reviewApproval }}{% raw %}``` {"approved": true}';
+  const run = await runToThePublishCard({
+    reviewDecision: approval(THE_TARGET),
+    words: { [SUCCESSOR]: words },
+  });
+  expect(run.refusal).toBeNull();
+  expect(run.card.Post).toBe(words);
+  expect(run.publishInputs.postText).toBe(words);
+  expect(run.checkText.includes("Ship it")).toBe(false);
+});
+
 test("the publishing step and the write-back take the approved artifact and revision from the read, never from the start inputs (red: a start edge into either)", () => {
-  const into = (id, name) =>
-    oas.data_flow_connections
-      .filter((e) => refOf(e.destination_node) === id && e.destination_input === name)
-      .map((e) => `${refOf(e.source_node)}.${e.source_output}`);
   expect(into(PUBLISH, "linkedinArtifactId")).toEqual([`${READ}.artifactId`]);
   expect(into(PUBLISH, "linkedinRepresentationRevisionId")).toEqual([`${READ}.representationRevisionId`]);
   expect(into(PUBLISH, "postText")).toEqual([`${READ}.text`]);
   expect(into(PUBLISH, "truncated")).toEqual([`${READ}.truncated`]);
-  expect(writeTargetSource()).toEqual([`${READ}.artifactId`]);
+  expect(into(PUBLISH, "postArtifact")).toEqual([`${RECORD}.artifact`]);
+  expect(into(WRITE, "linkedinArtifactId")).toEqual([`${READ}.artifactId`]);
   const cardInputs = (node(PUBLISH).metadata.cinatra.publishRows ?? []).map((r) => r.input);
   expect(cardInputs).toEqual(["postText", "destinationName"]);
 });
 
-test("the read is the module this pack declares, shipped in the package, and its refusals fit the host's bounds", async () => {
+test("the read is the host's own content read of the approved revision, bound to the LinkedIn post type, behind the check (red: package code, a revision from the start inputs, or a read in front of the check)", () => {
   const read = node(READ);
-  expect(read.data.tool).toBe("extension_tool");
-  const tools = manifest.cinatra.tools ?? [];
-  const entry = tools.find((t) => t.name === read.data.input.name);
-  expect(entry, "the read names a tool the manifest declares").toBeDefined();
-  expect(entry.module).toMatch(/^\.\/cinatra\/tools\/[a-z-]+\.mjs$/);
-  expect(Object.hasOwn(entry, "embeddable"), "no embedding agent reaches it").toBe(false);
-  expect(manifest.files).toContain("cinatra");
-  for (const key of ["agent_run_id", "cinatra_agent_run_id", "cinatra_run_id"]) {
-    expect(Object.hasOwn(read.data.input.input, key), `the run's identity stays in the envelope: ${key}`).toBe(false);
-  }
+  expect(read.component_type).toBe("ApiNode");
+  expect(read.url).toBe("{{CINATRA_BASE_URL}}/api/agents/passthrough");
+  expect(read.data.tool).toBe("artifact_content_read");
+  expect(read.data.input).toEqual({
+    artifactId: "{{ artifactId }}",
+    representationRevisionId: "{{ representationRevisionId }}",
+    objectType: POST_TYPE,
+  });
+  expect(read.data.agent_run_id).toBe("{{ cinatra_run_id }}");
   expect(read.metadata.cinatra.riskClass).toBe("read_only");
-
-  const mod = await import(new URL(`../${entry.module.replace(/^\.\//, "")}`, import.meta.url).href);
-  expect(typeof mod.extensionTool).toBe("function");
-  for (const sentence of mod.REFUSAL_SENTENCES) {
-    expect(sentence.length).toBeLessThanOrEqual(400);
-    expect(sentence).not.toMatch(/[\r\n\u2028\u2029]/);
-    expect(sentence).not.toMatch(/\//);
-    expect(sentence).not.toMatch(/[A-Za-z0-9_-]{40,}/);
-  }
+  expect(read.outputs.map((o) => [o.title, o.type])).toEqual([
+    ["artifactId", "string"],
+    ["representationRevisionId", "string"],
+    ["text", "string"],
+    ["truncated", "boolean"],
+  ]);
+  expect(manifest.cinatra.consumes.map((c) => c.primitive)).toContain("artifact_content_read");
 });
 
-test("a failed content read is thrown on as a failure, never turned into a refusal", async () => {
-  const entry = (manifest.cinatra.tools ?? []).find((t) => t.name === node(READ).data.input.name);
-  const mod = await import(new URL(`../${entry.module.replace(/^\.\//, "")}`, import.meta.url).href);
-  const fault = new Error("store fault");
-  await expect(
-    mod.extensionTool({
-      input: {
-        artifactId: ARTIFACT,
-        reviewDecision: approval([{ artifactId: ARTIFACT, representationRevisionId: SUCCESSOR }]),
-      },
-      ports: {
-        artifacts: {
-          contentRead: async () => {
-            throw fault;
-          },
-        },
-      },
-    }),
-  ).rejects.toBe(fault);
+test("a failed content read ends the run as a failure with the read's own error, never turned into a refusal, before the card", async () => {
+  const fault = new Error("artifact_content_read: representation rev-successor of art-post-1 does not resolve");
+  const run = await runToThePublishCard({
+    reviewDecision: approval(THE_TARGET),
+    contentRead: async () => {
+      throw fault;
+    },
+  });
+  expect(run.failure).toBe(fault);
+  expect(run.refusal).toBeNull();
+  expect(run.stoppedAt).toBe(READ);
+  expect(run.card).toBeNull();
+  expect(run.calls.filter((c) => c.tool === "objects_update")).toEqual([]);
 });

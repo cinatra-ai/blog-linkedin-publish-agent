@@ -18,7 +18,8 @@
 //
 // The pack check (`agent-publish-gate`) refuses a waiting step DIRECTLY in front
 // of a publishing step (it walks back through branching steps only), so the
-// deterministic reads stand between the review and the publish.
+// record read, the flow's check of the review's answer and the read of the
+// approved words stand between the review and the publish.
 
 import { expect, test } from "vitest";
 
@@ -35,12 +36,13 @@ const dataInto = (id, input) =>
     .filter((e) => ref(e.destination_node) === id && e.destination_input === input)
     .map((e) => `${ref(e.source_node)}.${e.source_output}`);
 
-/** The node ids in control-flow order, from the start node. */
+/** The node ids in control-flow order, from the start node, through the approved branch of the check. */
 function chain() {
   const out = [];
   for (let at = ref(oas.start_node); at && !out.includes(at); ) {
     out.push(at);
-    const next = edges.filter(([from]) => from === at).map(([, to]) => to);
+    const out$ = (oas.control_flow_connections ?? []).filter((e) => ref(e.from_node) === at);
+    const next = (out$.length > 1 ? out$.filter((e) => e.from_branch === "approved") : out$).map((e) => ref(e.to_node));
     at = next.length === 1 ? next[0] : undefined;
   }
   return out;
@@ -50,9 +52,23 @@ test("a review step comes before the publishing step in the run (red: the review
   const order = chain();
   expect(order.indexOf(REVIEW)).toBeGreaterThan(-1);
   expect(order.indexOf(PUBLISH)).toBeGreaterThan(order.indexOf(REVIEW));
-  // The flow has no branch, so every road to the publish passes the review.
-  expect(new Set(edges.map(([from]) => from)).size).toBe(edges.length);
-  expect(order.slice(0, 5)).toEqual(["start", GATHER, REVIEW, "read_post_record", "read_post_text"]);
+  // The one branch is the check of the review's answer behind the review: every
+  // road to the publish passes the review and that check.
+  const branching = edges.filter(([from]) => edges.filter(([f]) => f === from).length > 1).map(([from]) => from);
+  expect([...new Set(branching)]).toEqual(["review_answer_branch"]);
+  expect(order.slice(0, 7)).toEqual([
+    "start",
+    GATHER,
+    REVIEW,
+    "read_post_record",
+    "review_answer_wrap",
+    "review_answer_check",
+    "review_answer_branch",
+  ]);
+  expect(edges.filter(([, to]) => to === "read_post_text").map(([from]) => from)).toEqual(["review_answer_branch"]);
+  expect(edges.filter(([, to]) => to === "review_answer_wrap").map(([from]) => from)).toEqual(["read_post_record"]);
+  expect(edges.filter(([, to]) => to === "read_post_record").map(([from]) => from)).toEqual([REVIEW]);
+  expect(edges.filter(([, to]) => to === PUBLISH).map(([from]) => from)).toEqual(["read_post_text"]);
 });
 
 test("the review step is declared in the form the host reads (red: the marker, the surfacing flag or the target input changed)", () => {
@@ -73,8 +89,10 @@ test("the review pins the revision the run started with, and the read takes the 
     expect(dataInto(GATHER, input)).toEqual([`start.${input}`]);
   }
   // The answer names the approved revision (publish-the-approved-revision.test.mjs).
-  expect(dataInto("read_post_text", "reviewApproval")).toEqual([`${REVIEW}.reviewApproval`]);
-  expect(dataInto("read_post_text", "linkedinArtifactId"), "the artifact under review").toEqual(["start.linkedinArtifactId"]);
+  expect(dataInto("review_answer_wrap", "reviewApproval")).toEqual([`${REVIEW}.reviewApproval`]);
+  expect(dataInto("review_answer_wrap", "linkedinArtifactId"), "the artifact under review").toEqual(["start.linkedinArtifactId"]);
+  expect(dataInto("read_post_text", "artifactId")).toEqual(["review_answer_check.artifactId"]);
+  expect(dataInto("read_post_text", "representationRevisionId")).toEqual(["review_answer_check.representationRevisionId"]);
   expect(dataInto("read_post_text", "linkedinRepresentationRevisionId")).toEqual([]);
   const gather = node(GATHER);
   expect(gather.url).toBe("{{CINATRA_BASE_URL}}/api/agents/passthrough");
