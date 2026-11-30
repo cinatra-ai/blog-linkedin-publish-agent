@@ -12,10 +12,13 @@
 // THE CHECK. The flow's own steps behind the review (review_answer_wrap,
 // review_answer_check, review_answer_branch: a template, a jq extract and a
 // branch, no package code) read the answer; an answer that is not an approval
-// of exactly the artifact under review and one revision ends the run there with
-// one sentence. The flow has no step that fails a run, so such a run ENDS AS
-// COMPLETED with that sentence (an OutputMessageNode, then the end, which
-// writes nothing). Behind a refused review the only read is the read-only
+// of exactly the artifact under review and one revision FAILS the run there
+// with one sentence: the branch goes to a step that calls the host's run_refuse
+// with that sentence (cinatra#5107), which the host answers as a tool module's
+// refusal (403 with the sentence), so the step raises and the run fails, as it
+// did when a tool module refused. The closing message behind it (an
+// OutputMessageNode with the same sentence, then the end, which writes nothing)
+// runs only if that call ever answers success. Behind a refused review the only read is the read-only
 // record read (read_post_record) that has always stood right behind the
 // review: no content read, no card, no write-back call and no LinkedIn call.
 // After an approval the host's own content read (read_post_text) reads that
@@ -28,8 +31,9 @@
 // tool (it must be on the PATH; the runtime runs the same programs through jq
 // for Python, on the step's parsed text), follow the branch the mapping names,
 // answer the host reads from fakes, and stop in front of the publishing step,
-// where the application shows its card, or at the closing message of a refused
-// review. The model step is not run: what it is given is what the card shows
+// where the application shows its card, or at the run_refuse step of a refused
+// review, which fails the run (or, when a case makes that call answer success,
+// at the closing message behind it). The model step is not run: what it is given is what the card shows
 // and what it posts.
 
 import { execFileSync } from "node:child_process";
@@ -51,6 +55,25 @@ const PUBLISH = "publish";
 const WRITE = "write_address";
 
 const POST_TYPE = "@cinatra-ai/linkedin:post-draft";
+
+/** The host tool that fails the run with one sentence (cinatra#5107). */
+const REFUSE_TOOL = "run_refuse";
+/** The step in front of a closing message that fails the run with its sentence. */
+const REFUSAL_OF = (ending) => `refuse_${ending}`;
+
+/**
+ * What the host answers a run_refuse call with a sentence within the module
+ * road's bounds: the refusal a tool module gives for that sentence, 403 with
+ * "extension_tool: `run_refuse` refused the call: <sentence>" (cinatra-ai/cinatra,
+ * src/lib/extension-tool-dispatch.ts). The step raises on it and the run fails.
+ */
+class RunRefused extends Error {
+  constructor(sentence) {
+    super(`extension_tool: \`${REFUSE_TOOL}\` refused the call: ${sentence}`);
+    this.status = 403;
+    this.sentence = sentence;
+  }
+}
 const ARTIFACT = "art-post-1";
 const ORIGINAL = "rev-original";
 const SUCCESSOR = "rev-successor";
@@ -134,13 +157,23 @@ function extract(step, text) {
  * host tool call (`calls`) in order with its step, the part of each made behind
  * the review (`readsAfterReview`, `callsAfterReview`), the inputs the
  * publishing step is given and its card (null when the run did not reach it),
- * the closing message that ended a refused run (`refusal`) and the step that
- * wrote it or the step a failed read stopped at (`stoppedAt`), the failed
- * read's error (`failure`), and the text the check was given (`checkText`).
- * `contentRead` may replace the host's content read (it may throw), and
- * `linkedinArtifactId` the artifact the run is started with.
+ * the sentence a refused run ended with (`refusal`), the step the run stopped
+ * at (`stoppedAt`: the run_refuse step of a refused run, the closing message
+ * behind it when `refuseCall` is "answers", or the step a failed read stopped
+ * at), the error the run failed with (`failure`: the failed read's error, or
+ * the host's refusal, a RunRefused), and the text the check was given
+ * (`checkText`). `contentRead` may replace the host's content read (it may
+ * throw), `linkedinArtifactId` the artifact the run is started with, and
+ * `refuseCall` how the host answers a run_refuse call: "refuses" (403, the
+ * host's answer) or "answers" (a success, to reach the closing message).
  */
-async function runToThePublishCard({ reviewDecision, words = WORDS, contentRead, linkedinArtifactId = ARTIFACT }) {
+async function runToThePublishCard({
+  reviewDecision,
+  words = WORDS,
+  contentRead,
+  linkedinArtifactId = ARTIFACT,
+  refuseCall = "refuses",
+}) {
   const reads = [];
   const calls = [];
   const steps = [];
@@ -261,6 +294,13 @@ async function runToThePublishCard({ reviewDecision, words = WORDS, contentRead,
       } catch (e) {
         return done({ failure: e, stoppedAt: id });
       }
+    } else if (data.tool === REFUSE_TOOL) {
+      const { sentence } = data.input;
+      if (refuseCall === "answers") {
+        outputs[id] = {};
+        continue;
+      }
+      return done({ failure: new RunRefused(sentence), refusal: sentence, stoppedAt: id });
     } else {
       throw new Error(`the run reached ${id} (${data.tool}) before the publishing step`);
     }
@@ -438,54 +478,100 @@ const NO_APPROVED_REVISION = [
 ];
 
 test.each(NO_APPROVED_REVISION)(
-  "%s ends the run at the flow's check of the answer, as completed with the module's sentence: behind the pause only the read-only record read, then no content read, no card, no write-back and no LinkedIn call (red: a content read, a card, a write or a post)",
+  "%s FAILS the run at the flow's check of the answer with the module's sentence, through run_refuse: behind the pause only the read-only record read, then no content read, no card, no write-back and no LinkedIn call (red: a content read, a card, a write or a post, or a run that ends without failing)",
   async (_, reviewDecision, ending) => {
     const run = await runToThePublishCard({ reviewDecision });
-    expect(run.steps, "the run ends at the check of the answer, with one closing message").toEqual([
+    expect(run.steps, "the run fails at the check of the answer, in the run_refuse step in front of the closing message").toEqual([
       GATHER,
       REVIEW,
       RECORD,
       WRAP,
       CHECK,
       BRANCH,
-      ending,
+      REFUSAL_OF(ending),
     ]);
     expect(run.reads, "the read in front of the review and the one record read behind it; no content read").toEqual([
       PRE_REVIEW_READ,
       RECORD_READ,
     ]);
     expect(run.readsAfterReview).toEqual([RECORD_READ]);
-    expect(run.calls, "the host tools called: the two record reads, nothing else").toEqual([
+    expect(run.calls, "the host tools called: the two record reads and the refusal, nothing else").toEqual([
       { step: GATHER, tool: "artifacts_get" },
       { step: RECORD, tool: "artifacts_get" },
+      { step: REFUSAL_OF(ending), tool: REFUSE_TOOL },
     ]);
     expect(STEPS_THAT_WRITE_THE_STORE).toEqual([WRITE]);
     expect(STEPS_THAT_REACH_LINKEDIN).toEqual([PUBLISH]);
     for (const id of [...STEPS_THAT_WRITE_THE_STORE, ...STEPS_THAT_REACH_LINKEDIN, READ]) {
       expect(run.steps, `${id} is never reached`).not.toContain(id);
     }
-    expect(run.stoppedAt).toBe(ending);
-    expect(run.failure).toBeNull();
+    expect(run.stoppedAt).toBe(REFUSAL_OF(ending));
+    expect(run.steps, "the closing message is not reached: the run failed in front of it").not.toContain(ending);
+    expect(run.failure, "the run fails with the host's refusal").toBeInstanceOf(RunRefused);
+    expect(run.failure.status).toBe(403);
+    expect(run.failure.sentence).toBe(ENDINGS[ending]);
     expect(run.publishInputs).toBeNull();
     expect(run.card).toBeNull();
     expect(run.refusal).toBe(ENDINGS[ending]);
   },
 );
 
+test.each(NO_APPROVED_REVISION)(
+  "%s: if the run_refuse call ever answers success, the run still ends at the closing message with the same sentence, and nothing is read, written or posted (the fallback)",
+  async (_, reviewDecision, ending) => {
+    const run = await runToThePublishCard({ reviewDecision, refuseCall: "answers" });
+    expect(run.steps).toEqual([GATHER, REVIEW, RECORD, WRAP, CHECK, BRANCH, REFUSAL_OF(ending), ending]);
+    expect(run.reads).toEqual([PRE_REVIEW_READ, RECORD_READ]);
+    expect(run.calls).toEqual([
+      { step: GATHER, tool: "artifacts_get" },
+      { step: RECORD, tool: "artifacts_get" },
+      { step: REFUSAL_OF(ending), tool: REFUSE_TOOL },
+    ]);
+    expect(run.stoppedAt).toBe(ending);
+    expect(run.failure).toBeNull();
+    expect(run.refusal).toBe(ENDINGS[ending]);
+    expect(run.card).toBeNull();
+    expect(run.publishInputs).toBeNull();
+  },
+);
+
 test("a blank artifact under review ends the run at the check with its own sentence, before the answer is read (the start input is required; the check refuses a blank one all the same)", async () => {
   for (const linkedinArtifactId of ["", " \t", "\u00a0"]) {
     const run = await runToThePublishCard({ reviewDecision: approval(THE_TARGET), linkedinArtifactId });
-    expect(run.stoppedAt).toBe(NO_ARTIFACT);
+    expect(run.stoppedAt).toBe(REFUSAL_OF(NO_ARTIFACT));
+    expect(run.failure).toBeInstanceOf(RunRefused);
     expect(run.refusal).toBe(ENDINGS[NO_ARTIFACT]);
     expect(run.reads.filter((r) => r.read === "content")).toEqual([]);
   }
 });
 
-test("every closing message is one plain sentence within the host's bounds, and every refusal branch has one; an unknown verdict takes the default branch to the no-revision sentence", () => {
+test("every refusal branch goes to a run_refuse step with its closing message's exact sentence, then to that closing message; every sentence is one plain sentence within the host's bounds; an unknown verdict takes the default branch to the no-revision sentence (red: a branch straight to a closing message, a sentence that differs, or a sentence the host would not repeat)", () => {
   const branch = node(BRANCH);
-  const endings = oas.control_flow_connections
+  const refusals = oas.control_flow_connections
     .filter((e) => refOf(e.from_node) === BRANCH && e.from_branch !== "approved")
     .map((e) => refOf(e.to_node));
+  expect(refusals.sort()).toEqual(Object.keys(ENDINGS).map(REFUSAL_OF).sort());
+  const endings = [];
+  for (const id of refusals) {
+    const refusal = node(id);
+    expect(refusal.component_type, id).toBe("ApiNode");
+    expect(refusal.url).toBe(node(RECORD).url);
+    expect(refusal.http_method).toBe(node(RECORD).http_method);
+    expect(refusal.data.tool).toBe(REFUSE_TOOL);
+    expect(refusal.data.agent_run_id).toBe(node(RECORD).data.agent_run_id);
+    expect(Object.keys(refusal.data).sort()).toEqual(["agent_run_id", "input", "tool"]);
+    expect(refusal.metadata.cinatra.riskClass).toBe("read_only");
+    const runId = oas.data_flow_connections
+      .filter((e) => refOf(e.destination_node) === id)
+      .map((e) => `${e.destination_input}<-${refOf(e.source_node)}.${e.source_output}`);
+    expect(runId, `${id} is given the run id only`).toEqual([`cinatra_run_id<-${START}.cinatra_run_id`]);
+    const next = oas.control_flow_connections.filter((e) => refOf(e.from_node) === id).map((e) => refOf(e.to_node));
+    expect(next.length, `${id} has one way on`).toBe(1);
+    expect(refusal.data.input, `${id} fails the run with its closing message's sentence`).toEqual({
+      sentence: node(next[0]).message,
+    });
+    endings.push(next[0]);
+  }
   expect(endings.sort()).toEqual(Object.keys(ENDINGS).sort());
   expect(branch.branches.sort()).toEqual(["approved", "default", "no-artifact", "not-approved", "other-artifact"]);
   expect(branch.mapping).toEqual({
@@ -497,7 +583,7 @@ test("every closing message is one plain sentence within the host's bounds, and 
   const defaultTo = oas.control_flow_connections
     .filter((e) => refOf(e.from_node) === BRANCH && e.from_branch === "default")
     .map((e) => refOf(e.to_node));
-  expect(defaultTo).toEqual([NO_REVISION]);
+  expect(defaultTo).toEqual([REFUSAL_OF(NO_REVISION)]);
   for (const id of endings) {
     const ending = node(id);
     expect(ending.component_type).toBe("OutputMessageNode");
@@ -506,6 +592,9 @@ test("every closing message is one plain sentence within the host's bounds, and 
     expect(ending.message).not.toMatch(/[\r\n\u2028\u2029{}]/);
     expect(ending.message).not.toMatch(/\//);
     expect(ending.message).not.toMatch(/[A-Za-z0-9_-]{40,}/);
+    expect(ending.message.trim()).toBe(ending.message);
+    expect(ending.message).not.toMatch(/\.(?:[cm]?js|tsx?|jsx):\d/);
+    expect(ending.message).not.toMatch(/node_modules|file:|sk-|bearer|api[_-]?key/i);
   }
   // The end node answers its defaults on a refused run: nothing published, nothing written.
   const end = node("end");
@@ -553,7 +642,8 @@ test.each(HOSTILE)("a reviewer comment %j cannot change the verdict or break out
   expect(approved.publishInputs.linkedinRepresentationRevisionId).toBe(SUCCESSOR);
 
   const rejected = await runToThePublishCard({ reviewDecision: rejection(THE_TARGET, comment) });
-  expect(rejected.stoppedAt).toBe(NOT_APPROVED);
+  expect(rejected.stoppedAt).toBe(REFUSAL_OF(NOT_APPROVED));
+  expect(rejected.failure).toBeInstanceOf(RunRefused);
   expect(rejected.reads.filter((r) => r.read === "content")).toEqual([]);
   expect(JSON.parse(rejected.checkText).answer).toBe(rejection(THE_TARGET, comment));
 });
@@ -561,7 +651,7 @@ test.each(HOSTILE)("a reviewer comment %j cannot change the verdict or break out
 test("a raw answer that is itself hostile text (backticks, quotes, braces, template syntax) is read as text, never as an approval", async () => {
   for (const raw of HOSTILE) {
     const run = await runToThePublishCard({ reviewDecision: raw });
-    expect(run.stoppedAt, JSON.stringify(raw)).toBe(NO_REVISION);
+    expect(run.stoppedAt, JSON.stringify(raw)).toBe(REFUSAL_OF(NO_REVISION));
     expect(JSON.parse(run.checkText).answer).toBe(raw);
     expect(run.reads.filter((r) => r.read === "content")).toEqual([]);
   }
@@ -580,7 +670,7 @@ test("a revision or artifact id with backticks, quotes or braces is checked as i
   const other = await runToThePublishCard({
     reviewDecision: approval([{ artifactId: `${ARTIFACT}"}`, representationRevisionId: SUCCESSOR }]),
   });
-  expect(other.stoppedAt).toBe(OTHER_ARTIFACT);
+  expect(other.stoppedAt).toBe(REFUSAL_OF(OTHER_ARTIFACT));
 });
 
 test("post words with backticks, quotes, braces and template syntax reach the card and the publishing step unchanged; they never pass through the check", async () => {

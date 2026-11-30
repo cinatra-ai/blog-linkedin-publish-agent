@@ -10,7 +10,8 @@
 //   1. The post is made in one step only, and that step is reached only
 //      through the steps in front of it. No step is a way round it; the one
 //      step that branches is the check of the review's answer, in front of the
-//      read of the words, and its other branches only end the run; no other
+//      read of the words, and its other branches only fail the run (a
+//      run_refuse step, then a closing message); no other
 //      step names a tool the platform holds for a decision.
 //   2. The person's decision stands in front of the post, in the form the pack
 //      holds it: either the step declares that it publishes and the
@@ -86,6 +87,11 @@ const ENDINGS = [
   "post_under_review_missing",
   "review_names_no_revision",
 ];
+// In front of each closing message, the step that fails the run with that
+// message's sentence through the host's run_refuse (cinatra#5107); the closing
+// message behind it runs only if that call ever answers success.
+const REFUSALS = ENDINGS.map((id) => `refuse_${id}`);
+const REFUSAL_OF = (id) => `refuse_${id}`;
 
 const POST_TOOL = "linkedin_post_publish";
 
@@ -147,20 +153,28 @@ const publish = steps[PUBLISH];
 
 test("the flow is the one chain of steps this suite names, whose one branch (the check of the review's answer) only ends the run, with no nested flow (red: a step added or removed, an edge around the publish step, another branching step or branch, a nested flow or a second waiting step)", () => {
   const nodeIds = (oas.nodes ?? []).map(refOf);
-  expect([...nodeIds].sort()).toEqual([...CHAIN, ...ENDINGS].sort());
-  expect(Object.keys(steps).sort()).toEqual([...CHAIN, ...ENDINGS].sort());
+  expect([...nodeIds].sort()).toEqual([...CHAIN, ...REFUSALS, ...ENDINGS].sort());
+  expect(Object.keys(steps).sort()).toEqual([...CHAIN, ...REFUSALS, ...ENDINGS].sort());
   expect(refOf(oas.start_node)).toBe(START);
-  const chainEdges = edges.filter((e) => !ENDINGS.includes(e.to) && !ENDINGS.includes(e.from));
+  const offChain = [...REFUSALS, ...ENDINGS];
+  const chainEdges = edges.filter((e) => !offChain.includes(e.to) && !offChain.includes(e.from));
   expect(chainEdges.map((e) => `${e.from}>${e.to}`)).toEqual(CHAIN.slice(1).map((id, i) => `${CHAIN[i]}>${id}`));
   expect(chainEdges.filter((e) => e.branch !== undefined)).toEqual([
     { from: ANSWER_BRANCH, to: READ_TEXT, branch: "approved" },
   ]);
-  // Every other branch of the check goes to a closing message, and each closing
-  // message goes only to the end.
-  expect(outOf(ANSWER_BRANCH).filter((e) => e.to !== READ_TEXT).map((e) => e.to).sort()).toEqual([...ENDINGS].sort());
+  // Every other branch of the check goes to a step that fails the run with the
+  // closing message's sentence, then to that closing message, which goes only
+  // to the end.
+  expect(outOf(ANSWER_BRANCH).filter((e) => e.to !== READ_TEXT).map((e) => e.to).sort()).toEqual([...REFUSALS].sort());
   for (const id of ENDINGS) {
+    const refusal = REFUSAL_OF(id);
+    expect(steps[refusal].component_type, refusal).toBe("ApiNode");
+    expect(steps[refusal].data.tool, refusal).toBe("run_refuse");
+    expect(steps[refusal].data.input, refusal).toEqual({ sentence: steps[id].message });
+    expect(into(refusal).map((e) => e.from), refusal).toEqual([ANSWER_BRANCH]);
+    expect(outOf(refusal), refusal).toEqual([{ from: refusal, to: id, branch: undefined }]);
     expect(steps[id].component_type, id).toBe("OutputMessageNode");
-    expect(into(id).map((e) => e.from), id).toEqual([ANSWER_BRANCH]);
+    expect(into(id).map((e) => e.from), id).toEqual([refusal]);
     expect(outOf(id), id).toEqual([{ from: id, to: END, branch: undefined }]);
   }
   expect(
@@ -204,8 +218,9 @@ test("the steps around the publish step are the host's own reads (the read of th
     [READ_RECORD]: "artifacts_get",
     [READ_TEXT]: "artifact_content_read",
     [WRITE_BACK]: "objects_update",
+    ...Object.fromEntries(REFUSALS.map((id) => [id, "run_refuse"])),
   });
-  for (const id of [GATHER_REVIEW, READ_RECORD, READ_TEXT]) expect(steps[id].metadata.cinatra.riskClass).toBe("read_only");
+  for (const id of [GATHER_REVIEW, READ_RECORD, READ_TEXT, ...REFUSALS]) expect(steps[id].metadata.cinatra.riskClass).toBe("read_only");
   // No step runs the pack's code: the pack declares no tool module, and the
   // check of the review's answer is made of flow steps.
   expect(
