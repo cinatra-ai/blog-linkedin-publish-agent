@@ -57,15 +57,20 @@ test("the artifact reference is what the person is asked for", () => {
   ).toContain("blogPostUrl");
 });
 
-test("the copy comes from the revision the review APPROVED, read through the pack's declared tool", () => {
+test("the copy comes from the revision the review APPROVED, read through the host's own content read", () => {
   const read = node("read_post_text");
-  expect(read.data.tool, "the read runs the module this pack declares").toBe("extension_tool");
-  expect(read.data.input.name).toBe("approved_post_text");
-  expect(read.data.input.input.artifactId, "the artifact under review").toBe("{{ linkedinArtifactId }}");
+  expect(read.data.tool, "the read is the host's content read, no package code").toBe("artifact_content_read");
+  expect(read.data.input.artifactId).toBe("{{ artifactId }}");
+  expect(read.data.input.representationRevisionId).toBe("{{ representationRevisionId }}");
+  const into = (input) =>
+    oas.data_flow_connections
+      .filter((e) => e.destination_node.$component_ref === "read_post_text" && e.destination_input === input)
+      .map((e) => `${e.source_node.$component_ref}.${e.source_output}`);
+  expect(into("artifactId"), "the artifact the review's answer names").toEqual(["review_answer_check.artifactId"]);
   expect(
-    read.data.input.input.reviewDecision,
+    into("representationRevisionId"),
     "the revision is the one the review's answer names, never the latest and never the start input",
-  ).toBe("{{ reviewApproval }}");
+  ).toEqual(["review_answer_check.representationRevisionId"]);
   expect(JSON.stringify(read.data)).not.toMatch(/linkedinRepresentationRevisionId/);
   expect(read.metadata.cinatra.riskClass).toBe("read_only");
 });

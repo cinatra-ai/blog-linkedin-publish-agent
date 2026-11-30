@@ -3,7 +3,7 @@
   "component_type": "Flow",
   "id": "blog-linkedin-publish-agent-flow",
   "name": "Blog LinkedIn Publish Agent",
-  "description": "Publishes the LinkedIn post ARTIFACT revision a person continued with to a connected LinkedIn destination, and writes the address back onto that artifact. The flow takes an artifact reference (linkedinArtifactId + linkedinRepresentationRevisionId), never raw text and never a blog record: a deterministic step reads the artifact's record and a step reads the approved revision's words through the host's dependency-scoped artifact reads (artifacts_get + artifact_content_read, the latter through the tool this package declares, admitted by this package's declared @cinatra-ai/linkedin-artifacts edge); before anything is read for posting, the run parks on the host's review of exactly that revision (a projection step names it as the review target set and a review step marked with cinatra.artifactReview opens the host's review card), because the host opens a publish card only after an approved review earlier in the same run; the review's answer names the revision the person approved (that revision, or the successor a Regenerate made), and the read of the copy, the publish card and the post take that revision from the answer, never the revision the run started with; an answer that names no approved revision stops the run before the read; the orchestration step is declared as the publishing step, so the run stops in front of it on the host's publish confirmation and nothing goes out before a person releases it; it then posts through the LinkedIn connector (linkedin_post_publish); a second deterministic step merges the address onto the artifact's data through objects_update. The publish returns a receipt, never a new artifact — the LinkedIn writer authors the post, this agent does not.",
+  "description": "Publishes the LinkedIn post ARTIFACT revision a person continued with to a connected LinkedIn destination, and writes the address back onto that artifact. The flow takes an artifact reference (linkedinArtifactId + linkedinRepresentationRevisionId), never raw text and never a blog record: a deterministic step reads the artifact's record and a step reads the approved revision's words through the host's dependency-scoped artifact reads (artifacts_get + artifact_content_read, admitted by this package's declared @cinatra-ai/linkedin-artifacts edge); before anything is read for posting, the run parks on the host's review of exactly that revision (a projection step names it as the review target set and a review step marked with cinatra.artifactReview opens the host's review card), because the host opens a publish card only after an approved review earlier in the same run; the review's answer names the revision the person approved (that revision, or the successor a Regenerate made), and the read of the copy, the publish card and the post take that revision from the answer, never the revision the run started with; the flow's own check of the answer (a template, a jq extract and a branch) goes on only for an approval of exactly the artifact under review and one non-blank revision, and otherwise ends the run before the read with one sentence that says why; the orchestration step is declared as the publishing step, so the run stops in front of it on the host's publish confirmation and nothing goes out before a person releases it; it then posts through the LinkedIn connector (linkedin_post_publish); a second deterministic step merges the address onto the artifact's data through objects_update. The publish returns a receipt, never a new artifact — the LinkedIn writer authors the post, this agent does not.",
   "metadata": {
     "cinatra": {
       "type": "flow",
@@ -109,6 +109,27 @@
       "$component_ref": "read_post_record"
     },
     {
+      "$component_ref": "review_answer_wrap"
+    },
+    {
+      "$component_ref": "review_answer_check"
+    },
+    {
+      "$component_ref": "review_answer_branch"
+    },
+    {
+      "$component_ref": "review_not_approved"
+    },
+    {
+      "$component_ref": "review_approved_other_artifact"
+    },
+    {
+      "$component_ref": "post_under_review_missing"
+    },
+    {
+      "$component_ref": "review_names_no_revision"
+    },
+    {
       "$component_ref": "read_post_text"
     },
     {
@@ -154,12 +175,127 @@
     },
     {
       "component_type": "ControlFlowEdge",
-      "name": "read_post_record_to_read_post_text",
+      "name": "read_post_record_to_review_answer_wrap",
       "from_node": {
         "$component_ref": "read_post_record"
       },
       "to_node": {
+        "$component_ref": "review_answer_wrap"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "review_answer_wrap_to_review_answer_check",
+      "from_node": {
+        "$component_ref": "review_answer_wrap"
+      },
+      "to_node": {
+        "$component_ref": "review_answer_check"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "review_answer_check_to_review_answer_branch",
+      "from_node": {
+        "$component_ref": "review_answer_check"
+      },
+      "to_node": {
+        "$component_ref": "review_answer_branch"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "review_answer_branch_approved_to_read_post_text",
+      "from_node": {
+        "$component_ref": "review_answer_branch"
+      },
+      "from_branch": "approved",
+      "to_node": {
         "$component_ref": "read_post_text"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "review_answer_branch_not-approved_to_review_not_approved",
+      "from_node": {
+        "$component_ref": "review_answer_branch"
+      },
+      "from_branch": "not-approved",
+      "to_node": {
+        "$component_ref": "review_not_approved"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "review_answer_branch_other-artifact_to_review_approved_other_artifact",
+      "from_node": {
+        "$component_ref": "review_answer_branch"
+      },
+      "from_branch": "other-artifact",
+      "to_node": {
+        "$component_ref": "review_approved_other_artifact"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "review_answer_branch_no-artifact_to_post_under_review_missing",
+      "from_node": {
+        "$component_ref": "review_answer_branch"
+      },
+      "from_branch": "no-artifact",
+      "to_node": {
+        "$component_ref": "post_under_review_missing"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "review_answer_branch_default_to_review_names_no_revision",
+      "from_node": {
+        "$component_ref": "review_answer_branch"
+      },
+      "from_branch": "default",
+      "to_node": {
+        "$component_ref": "review_names_no_revision"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "review_not_approved_to_end",
+      "from_node": {
+        "$component_ref": "review_not_approved"
+      },
+      "to_node": {
+        "$component_ref": "end"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "review_approved_other_artifact_to_end",
+      "from_node": {
+        "$component_ref": "review_approved_other_artifact"
+      },
+      "to_node": {
+        "$component_ref": "end"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "post_under_review_missing_to_end",
+      "from_node": {
+        "$component_ref": "post_under_review_missing"
+      },
+      "to_node": {
+        "$component_ref": "end"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "review_names_no_revision_to_end",
+      "from_node": {
+        "$component_ref": "review_names_no_revision"
+      },
+      "to_node": {
+        "$component_ref": "end"
       }
     },
     {
@@ -268,27 +404,75 @@
     },
     {
       "component_type": "DataFlowEdge",
-      "name": "start_linkedinArtifactId_to_read_post_text_linkedinArtifactId",
-      "source_node": {
-        "$component_ref": "start"
-      },
-      "source_output": "linkedinArtifactId",
-      "destination_node": {
-        "$component_ref": "read_post_text"
-      },
-      "destination_input": "linkedinArtifactId"
-    },
-    {
-      "component_type": "DataFlowEdge",
-      "name": "post_review_gate_reviewApproval_to_read_post_text_reviewApproval",
+      "name": "post_review_gate_reviewApproval_to_review_answer_wrap_reviewApproval",
       "source_node": {
         "$component_ref": "post_review_gate"
       },
       "source_output": "reviewApproval",
       "destination_node": {
-        "$component_ref": "read_post_text"
+        "$component_ref": "review_answer_wrap"
       },
       "destination_input": "reviewApproval"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "start_linkedinArtifactId_to_review_answer_wrap_linkedinArtifactId",
+      "source_node": {
+        "$component_ref": "start"
+      },
+      "source_output": "linkedinArtifactId",
+      "destination_node": {
+        "$component_ref": "review_answer_wrap"
+      },
+      "destination_input": "linkedinArtifactId"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "review_answer_wrap_output_to_review_answer_check_text",
+      "source_node": {
+        "$component_ref": "review_answer_wrap"
+      },
+      "source_output": "output",
+      "destination_node": {
+        "$component_ref": "review_answer_check"
+      },
+      "destination_input": "text"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "review_answer_check_verdict_to_review_answer_branch_verdict",
+      "source_node": {
+        "$component_ref": "review_answer_check"
+      },
+      "source_output": "verdict",
+      "destination_node": {
+        "$component_ref": "review_answer_branch"
+      },
+      "destination_input": "verdict"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "review_answer_check_artifactId_to_read_post_text_artifactId",
+      "source_node": {
+        "$component_ref": "review_answer_check"
+      },
+      "source_output": "artifactId",
+      "destination_node": {
+        "$component_ref": "read_post_text"
+      },
+      "destination_input": "artifactId"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "review_answer_check_representationRevisionId_to_read_post_text_representationRevisionId",
+      "source_node": {
+        "$component_ref": "review_answer_check"
+      },
+      "source_output": "representationRevisionId",
+      "destination_node": {
+        "$component_ref": "read_post_text"
+      },
+      "destination_input": "representationRevisionId"
     },
     {
       "component_type": "DataFlowEdge",
@@ -694,7 +878,7 @@
               "reviewApproval"
             ]
           },
-          "description": "The review before the publish (cinatra-ai/cinatra#4762, design app-lifecycle-cards section XV: a publish card opens only after an approved review earlier in the same run). The marker below names the input that carries the run's own target set, so the host's review core pins exactly the revision the person continued with and opens the host's review card while the run parks here. Its answer (reviewApproval) names the revision the person approved: that revision, or the successor a Regenerate made. The read of the copy takes the approved revision from that answer, so the publish card and the publishing step show and post the approved revision, never the one the run started with. The decision is the lifecycle's, not this flow's: this flow owns the pause and ships no screen for it. Deterministic reads stand between this step and the publishing step, so the host's publish confirmation stays the one stop in front of the write.",
+          "description": "The review before the publish (cinatra-ai/cinatra#4762, design app-lifecycle-cards section XV: a publish card opens only after an approved review earlier in the same run). The marker below names the input that carries the run's own target set, so the host's review core pins exactly the revision the person continued with and opens the host's review card while the run parks here. Its answer (reviewApproval) names the revision the person approved: that revision, or the successor a Regenerate made. The flow's check of the answer (review_answer_check) takes the approved revision from that answer and the read of the copy reads it, so the publish card and the publishing step show and post the approved revision, never the one the run started with. The decision is the lifecycle's, not this flow's: this flow owns the pause and ships no screen for it. That check and deterministic reads stand between this step and the publishing step, so the host's publish confirmation stays the one stop in front of the write.",
           "artifactReview": {
             "targetsInput": "reviewTargets"
           }
@@ -753,22 +937,16 @@
         }
       }
     },
-    "read_post_text": {
-      "component_type": "ApiNode",
-      "id": "read_post_text",
-      "name": "Read the revision the review approved",
-      "url": "{{CINATRA_BASE_URL}}/api/agents/passthrough",
-      "http_method": "POST",
-      "data": {
-        "tool": "extension_tool",
-        "input": {
-          "name": "approved_post_text",
-          "input": {
-            "reviewDecision": "{{ reviewApproval }}",
-            "artifactId": "{{ linkedinArtifactId }}"
-          }
-        },
-        "agent_run_id": "{{ cinatra_run_id }}"
+    "review_answer_wrap": {
+      "component_type": "PluginTemplateNode",
+      "id": "review_answer_wrap",
+      "name": "Hand the review's answer to its check",
+      "metadata": {
+        "cinatra": {
+          "riskClass": "read_only",
+          "requiresApproval": false,
+          "description": "Hands the review's answer (reviewApproval, the JSON text the host resumes the review with) and the artifact under review (linkedinArtifactId) to review_answer_check as ONE JSON object: the answer as a JSON string, so the check parses it itself and nothing repairs it, and the id as a string. Every backtick is written as \\u0060, so the text holds no code fence and the check's extractor reads it whole. It reads nothing and calls nothing."
+        }
       },
       "inputs": [
         {
@@ -778,6 +956,176 @@
         },
         {
           "title": "linkedinArtifactId",
+          "type": "string",
+          "default": ""
+        }
+      ],
+      "outputs": [
+        {
+          "title": "output",
+          "type": "string"
+        }
+      ],
+      "branches": [
+        "next"
+      ],
+      "input_mapping": {},
+      "output_mapping": {},
+      "template": "{\"answer\": {{ reviewApproval | tojson | replace('`', '\\\\u0060') }}, \"artifactId\": {{ linkedinArtifactId | tojson | replace('`', '\\\\u0060') }}}",
+      "component_plugin_name": "NodesPlugin",
+      "component_plugin_version": "26.1.0"
+    },
+    "review_answer_check": {
+      "component_type": "PluginExtractNode",
+      "id": "review_answer_check",
+      "name": "Check the review's answer",
+      "metadata": {
+        "cinatra": {
+          "riskClass": "read_only",
+          "requiresApproval": false,
+          "description": "Checks the review's answer before anything else is read for posting, in this order, and answers one verdict: no-artifact when the artifact under review is missing or blank; no-approved-revision when the answer is not JSON text of an object with a `review` object; not-approved unless `approved` is true and `review.decision` is \"approved\"; no-approved-revision unless `review.envelopeVersion` is 1 and `review.targets` holds exactly one object whose `artifactId` and `representationRevisionId` are strings that are not blank (white space as JavaScript's trim reads it); other-artifact when that target names another artifact than the one under review; else approved. Only for approved does it answer the target's artifactId and representationRevisionId (the revision the person approved: the one the run started with, or the successor a Regenerate made). A program error or a value that is not there leaves the output at its default, so the verdict is \"\" and the run takes the refusal branch."
+        }
+      },
+      "inputs": [
+        {
+          "title": "text",
+          "type": "string"
+        }
+      ],
+      "outputs": [
+        {
+          "title": "verdict",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "title": "artifactId",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "title": "representationRevisionId",
+          "type": "string",
+          "default": ""
+        }
+      ],
+      "branches": [
+        "next"
+      ],
+      "input_mapping": {},
+      "output_mapping": {},
+      "output_values": {
+        "verdict": "def ws: \"[\\t\\n\\u000b\\f\\r    -     　﻿]\"; def jstrim: sub(\"\\\\A\" + ws + \"+\"; \"\") | sub(ws + \"+\\\\z\"; \"\"); def blank: type != \"string\" or jstrim == \"\"; def answer: [.answer | if type == \"string\" then (try fromjson catch null) else null end] | .[0]; def verdict: if (.artifactId | blank) then \"no-artifact\" else answer as $a | .artifactId as $id | if ($a | type) != \"object\" or ($a.review | type) != \"object\" then \"no-approved-revision\" elif $a.approved != true or $a.review.decision != \"approved\" then \"not-approved\" elif $a.review.envelopeVersion != 1 then \"no-approved-revision\" elif ($a.review.targets | type) != \"array\" or ($a.review.targets | length) != 1 then \"no-approved-revision\" elif ($a.review.targets[0] | type) != \"object\" or ($a.review.targets[0].artifactId | blank) or ($a.review.targets[0].representationRevisionId | blank) then \"no-approved-revision\" elif $a.review.targets[0].artifactId != $id then \"other-artifact\" else \"approved\" end end; verdict",
+        "artifactId": "def ws: \"[\\t\\n\\u000b\\f\\r    -     　﻿]\"; def jstrim: sub(\"\\\\A\" + ws + \"+\"; \"\") | sub(ws + \"+\\\\z\"; \"\"); def blank: type != \"string\" or jstrim == \"\"; def answer: [.answer | if type == \"string\" then (try fromjson catch null) else null end] | .[0]; def verdict: if (.artifactId | blank) then \"no-artifact\" else answer as $a | .artifactId as $id | if ($a | type) != \"object\" or ($a.review | type) != \"object\" then \"no-approved-revision\" elif $a.approved != true or $a.review.decision != \"approved\" then \"not-approved\" elif $a.review.envelopeVersion != 1 then \"no-approved-revision\" elif ($a.review.targets | type) != \"array\" or ($a.review.targets | length) != 1 then \"no-approved-revision\" elif ($a.review.targets[0] | type) != \"object\" or ($a.review.targets[0].artifactId | blank) or ($a.review.targets[0].representationRevisionId | blank) then \"no-approved-revision\" elif $a.review.targets[0].artifactId != $id then \"other-artifact\" else \"approved\" end end; if verdict == \"approved\" then answer.review.targets[0].artifactId else \"\" end",
+        "representationRevisionId": "def ws: \"[\\t\\n\\u000b\\f\\r    -     　﻿]\"; def jstrim: sub(\"\\\\A\" + ws + \"+\"; \"\") | sub(ws + \"+\\\\z\"; \"\"); def blank: type != \"string\" or jstrim == \"\"; def answer: [.answer | if type == \"string\" then (try fromjson catch null) else null end] | .[0]; def verdict: if (.artifactId | blank) then \"no-artifact\" else answer as $a | .artifactId as $id | if ($a | type) != \"object\" or ($a.review | type) != \"object\" then \"no-approved-revision\" elif $a.approved != true or $a.review.decision != \"approved\" then \"not-approved\" elif $a.review.envelopeVersion != 1 then \"no-approved-revision\" elif ($a.review.targets | type) != \"array\" or ($a.review.targets | length) != 1 then \"no-approved-revision\" elif ($a.review.targets[0] | type) != \"object\" or ($a.review.targets[0].artifactId | blank) or ($a.review.targets[0].representationRevisionId | blank) then \"no-approved-revision\" elif $a.review.targets[0].artifactId != $id then \"other-artifact\" else \"approved\" end end; if verdict == \"approved\" then answer.review.targets[0].representationRevisionId else \"\" end"
+      },
+      "llm_config": null,
+      "retry": false,
+      "component_plugin_name": "NodesPlugin",
+      "component_plugin_version": "26.1.0"
+    },
+    "review_answer_branch": {
+      "component_type": "BranchingNode",
+      "id": "review_answer_branch",
+      "name": "Go on only with an approval of the post under review",
+      "metadata": {
+        "cinatra": {
+          "riskClass": "read_only",
+          "requiresApproval": false,
+          "description": "approved goes on to the read of the approved revision; every other verdict ends the run with one sentence a person can read, before any content read, card, write-back or LinkedIn call."
+        }
+      },
+      "inputs": [
+        {
+          "title": "verdict",
+          "type": "string"
+        }
+      ],
+      "outputs": [],
+      "branches": [
+        "approved",
+        "default",
+        "no-artifact",
+        "not-approved",
+        "other-artifact"
+      ],
+      "mapping": {
+        "approved": "approved",
+        "not-approved": "not-approved",
+        "other-artifact": "other-artifact",
+        "no-artifact": "no-artifact"
+      }
+    },
+    "review_not_approved": {
+      "component_type": "OutputMessageNode",
+      "id": "review_not_approved",
+      "name": "Nothing is published",
+      "inputs": [],
+      "message": "The review of the post was not approved, so nothing is published.",
+      "metadata": {
+        "cinatra": {
+          "purpose": "plain-language-ending-of-a-review-that-approved-no-revision"
+        }
+      }
+    },
+    "review_approved_other_artifact": {
+      "component_type": "OutputMessageNode",
+      "id": "review_approved_other_artifact",
+      "name": "Nothing is published",
+      "inputs": [],
+      "message": "The review approved an artifact other than the post under review, so nothing is published.",
+      "metadata": {
+        "cinatra": {
+          "purpose": "plain-language-ending-of-a-review-that-approved-no-revision"
+        }
+      }
+    },
+    "post_under_review_missing": {
+      "component_type": "OutputMessageNode",
+      "id": "post_under_review_missing",
+      "name": "Nothing is published",
+      "inputs": [],
+      "message": "The post under review did not reach this step, so nothing is published; start the run again.",
+      "metadata": {
+        "cinatra": {
+          "purpose": "plain-language-ending-of-a-review-that-approved-no-revision"
+        }
+      }
+    },
+    "review_names_no_revision": {
+      "component_type": "OutputMessageNode",
+      "id": "review_names_no_revision",
+      "name": "Nothing is published",
+      "inputs": [],
+      "message": "The review's answer names no approved revision of the post, so nothing is published.",
+      "metadata": {
+        "cinatra": {
+          "purpose": "plain-language-ending-of-a-review-that-approved-no-revision"
+        }
+      }
+    },
+    "read_post_text": {
+      "component_type": "ApiNode",
+      "id": "read_post_text",
+      "name": "Read the revision the review approved",
+      "url": "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+      "http_method": "POST",
+      "data": {
+        "tool": "artifact_content_read",
+        "input": {
+          "artifactId": "{{ artifactId }}",
+          "representationRevisionId": "{{ representationRevisionId }}",
+          "objectType": "@cinatra-ai/linkedin:post-draft"
+        },
+        "agent_run_id": "{{ cinatra_run_id }}"
+      },
+      "inputs": [
+        {
+          "title": "artifactId",
+          "type": "string"
+        },
+        {
+          "title": "representationRevisionId",
           "type": "string"
         },
         {
@@ -809,7 +1157,7 @@
           "riskClass": "read_only",
           "requiresApproval": false,
           "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
-          "description": "Reads the copy of the revision the review APPROVED, through the tool this pack declares (approved_post_text). The review step resumes with the host's answer as JSON text (reviewApproval), and a flow cannot parse it, so the module takes the approved target from that answer: the revision the person continued with, or the successor a Regenerate made and the person then approved. It reads that revision's copy through the content read the host binds to this run, admitted by this package's declared @cinatra-ai/linkedin-artifacts edge, and hands on the approved artifact, the approved revision and its copy, the only copy this agent posts. The revision is the one the answer names, never the latest revision and never the revision the run started with. An answer that names no approved revision (a rejection, a malformed answer, no target or more than one, an artifact other than the one under review) stops the run here with a sentence that says why, before any read, so no publish card opens and nothing goes out."
+          "description": "Reads the copy of the revision the review APPROVED through the host's own content read (artifact_content_read), admitted by this package's declared @cinatra-ai/linkedin-artifacts edge and bound to the LinkedIn post type. It runs only behind review_answer_branch's approved branch, so after a review that approved no revision of the post under review no content read happens. The artifact and the revision are the ones the review's answer names (review_answer_check), never the latest revision and never the revision the run started with; the host answers that revision's copy, the revision it read and whether the read was cut short. The copy is the only copy this agent posts, and it is handed on unchanged. A failure of the read (a revision that does not resolve, a store fault) stops the run with the read's own error, before the card."
         }
       }
     },

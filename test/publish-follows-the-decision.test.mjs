@@ -8,9 +8,10 @@
 // package.json:
 //
 //   1. The post is made in one step only, and that step is reached only
-//      through the steps in front of it. No step is a way round it, no step
-//      branches, and no other step names a tool the platform holds for a
-//      decision.
+//      through the steps in front of it. No step is a way round it; the one
+//      step that branches is the check of the review's answer, in front of the
+//      read of the words, and its other branches only end the run; no other
+//      step names a tool the platform holds for a decision.
 //   2. The person's decision stands in front of the post, in the form the pack
 //      holds it: either the step declares that it publishes and the
 //      application asks on its own card before the step runs, or the step's
@@ -58,11 +59,33 @@ const START = "start";
 const GATHER_REVIEW = "gather_review_target";
 const REVIEW = "post_review_gate";
 const READ_RECORD = "read_post_record";
+const ANSWER_WRAP = "review_answer_wrap";
+const ANSWER_CHECK = "review_answer_check";
+const ANSWER_BRANCH = "review_answer_branch";
 const READ_TEXT = "read_post_text";
 const PUBLISH = "publish";
 const WRITE_BACK = "write_address";
 const END = "end";
-const CHAIN = [START, GATHER_REVIEW, REVIEW, READ_RECORD, READ_TEXT, PUBLISH, WRITE_BACK, END];
+const CHAIN = [
+  START,
+  GATHER_REVIEW,
+  REVIEW,
+  READ_RECORD,
+  ANSWER_WRAP,
+  ANSWER_CHECK,
+  ANSWER_BRANCH,
+  READ_TEXT,
+  PUBLISH,
+  WRITE_BACK,
+  END,
+];
+// The closing messages of a review that approved no revision: each ends the run.
+const ENDINGS = [
+  "review_not_approved",
+  "review_approved_other_artifact",
+  "post_under_review_missing",
+  "review_names_no_revision",
+];
 
 const POST_TOOL = "linkedin_post_publish";
 
@@ -122,16 +145,31 @@ const publish = steps[PUBLISH];
 // 1. One step posts, and it is reached only through the steps in front of it
 // ---------------------------------------------------------------------------
 
-test("the flow is the one chain of steps this suite names, with no branch and no nested flow (red: a step added or removed, an edge around the publish step, a branching step, a nested flow or a second waiting step)", () => {
+test("the flow is the one chain of steps this suite names, whose one branch (the check of the review's answer) only ends the run, with no nested flow (red: a step added or removed, an edge around the publish step, another branching step or branch, a nested flow or a second waiting step)", () => {
   const nodeIds = (oas.nodes ?? []).map(refOf);
-  expect([...nodeIds].sort()).toEqual([...CHAIN].sort());
-  expect(Object.keys(steps).sort()).toEqual([...CHAIN].sort());
+  expect([...nodeIds].sort()).toEqual([...CHAIN, ...ENDINGS].sort());
+  expect(Object.keys(steps).sort()).toEqual([...CHAIN, ...ENDINGS].sort());
   expect(refOf(oas.start_node)).toBe(START);
-  expect(edges.map((e) => `${e.from}>${e.to}`)).toEqual(CHAIN.slice(1).map((id, i) => `${CHAIN[i]}>${id}`));
-  expect(edges.filter((e) => e.branch !== undefined)).toEqual([]);
-  const odd = Object.values(steps).filter((c) =>
-    ["BranchingNode", "FlowNode", "Flow", "ParallelFlowNode"].includes(c.component_type),
-  );
+  const chainEdges = edges.filter((e) => !ENDINGS.includes(e.to) && !ENDINGS.includes(e.from));
+  expect(chainEdges.map((e) => `${e.from}>${e.to}`)).toEqual(CHAIN.slice(1).map((id, i) => `${CHAIN[i]}>${id}`));
+  expect(chainEdges.filter((e) => e.branch !== undefined)).toEqual([
+    { from: ANSWER_BRANCH, to: READ_TEXT, branch: "approved" },
+  ]);
+  // Every other branch of the check goes to a closing message, and each closing
+  // message goes only to the end.
+  expect(outOf(ANSWER_BRANCH).filter((e) => e.to !== READ_TEXT).map((e) => e.to).sort()).toEqual([...ENDINGS].sort());
+  for (const id of ENDINGS) {
+    expect(steps[id].component_type, id).toBe("OutputMessageNode");
+    expect(into(id).map((e) => e.from), id).toEqual([ANSWER_BRANCH]);
+    expect(outOf(id), id).toEqual([{ from: id, to: END, branch: undefined }]);
+  }
+  expect(
+    Object.entries(steps)
+      .filter(([, c]) => c.component_type === "BranchingNode")
+      .map(([id]) => id),
+    "the one branching step",
+  ).toEqual([ANSWER_BRANCH]);
+  const odd = Object.values(steps).filter((c) => ["FlowNode", "Flow", "ParallelFlowNode"].includes(c.component_type));
   expect(odd).toEqual([]);
   // The one step that waits for a person is the host's review (cinatra-ai/cinatra#4762).
   const waiting = Object.entries(steps).filter(([, c]) => c.component_type === "InputMessageNode").map(([id]) => id);
@@ -155,7 +193,7 @@ test("only the publish step names a tool the platform holds for a decision, and 
   }
 });
 
-test("the steps around the publish step are the host's own reads, the read of the approved revision through the pack's declared tool, and the write-back, none of them a send or a publish (red: another tool or another passthrough step)", () => {
+test("the steps around the publish step are the host's own reads (the read of the approved revision included) and the write-back, none of them a send or a publish, and no step runs package code (red: another tool or another passthrough step)", () => {
   const tools = Object.fromEntries(
     apiSteps()
       .filter(([, c]) => !isModelStep(c))
@@ -164,11 +202,17 @@ test("the steps around the publish step are the host's own reads, the read of th
   expect(tools).toEqual({
     [GATHER_REVIEW]: "artifacts_get",
     [READ_RECORD]: "artifacts_get",
-    [READ_TEXT]: "extension_tool",
+    [READ_TEXT]: "artifact_content_read",
     [WRITE_BACK]: "objects_update",
   });
   for (const id of [GATHER_REVIEW, READ_RECORD, READ_TEXT]) expect(steps[id].metadata.cinatra.riskClass).toBe("read_only");
-  expect(steps[READ_TEXT].data.input.name).toBe("approved_post_text");
+  // No step runs the pack's code: the pack declares no tool module, and the
+  // check of the review's answer is made of flow steps.
+  expect(
+    Object.entries(steps).filter(([, c]) => c.data?.tool === "extension_tool").map(([id]) => id),
+    "no step runs package code",
+  ).toEqual([]);
+  expect(Object.hasOwn(manifest.cinatra, "tools"), "no tool module is declared").toBe(false);
 });
 
 // ---------------------------------------------------------------------------
