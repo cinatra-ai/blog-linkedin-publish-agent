@@ -13,23 +13,14 @@
     "!src/__tests__"
   ],
   "peerDependencies": {
-    "@cinatra-ai/sdk-extensions": "*",
-    "@cinatra-ai/sdk-ui": "*",
-    "react": "^19.0.0"
+    "@cinatra-ai/sdk-extensions": "*"
   },
   "peerDependenciesMeta": {
     "@cinatra-ai/sdk-extensions": {
       "optional": true
-    },
-    "@cinatra-ai/sdk-ui": {
-      "optional": true
-    },
-    "react": {
-      "optional": true
     }
   },
   "devDependencies": {
-    "react": "^19.0.0",
     "vitest": "^4.0.0"
   },
   "cinatra": {

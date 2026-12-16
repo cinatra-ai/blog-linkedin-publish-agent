@@ -185,6 +185,18 @@ test("the pack keeps no confirm step of its own in front of the publish", () => 
 // entry, and this package has none. So the application takes this version into
 // `cinatra.extensions` and its lock only in a pull request opened after that
 // change is on its main.
+test("the pack declares no UI package it has no screen for", () => {
+  // No renderer ships, so nothing imports the host's UI kit or React.
+  const declared = [
+    ...Object.keys(manifest.peerDependencies ?? {}),
+    ...Object.keys(manifest.peerDependenciesMeta ?? {}),
+    ...Object.keys(manifest.dependencies ?? {}),
+    ...Object.keys(manifest.devDependencies ?? {}),
+  ];
+  expect(declared).not.toContain("@cinatra-ai/sdk-ui");
+  expect(declared).not.toContain("react");
+});
+
 test("the pack declares no field renderer and ships no screen", () => {
   expect(has(manifest.cinatra, "fieldRenderers"), "no field renderer is declared").toBe(false);
   const renderers = fileURLToPath(new URL("../src/renderers", import.meta.url));
