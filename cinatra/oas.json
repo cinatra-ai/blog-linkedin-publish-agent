@@ -2532,8 +2532,11 @@
               "input": "destinationName"
             }
           ],
+          "tools": [
+            "linkedin_post_publish"
+          ],
           "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
-          "description": "Single ApiNode -> /api/llm-bridge. metadata.cinatra.toolboxes is INTENTIONALLY OMITTED so the model reaches the LinkedIn connector's linkedin_post_publish through the injected Cinatra self-MCP. This node is the publishing step (publishes: true): the run stops in front of it on the host's publish confirmation, which shows the post and its destination (publishRows) and lets a person release or decline it; the recipe keeps no confirmation of its own. What is published is the revision the review approved: the revision the person continued with, or the successor a Regenerate made and the person then approved. The node emits addressPatch — the three literal address keys, each the empty string in the partial and failure envelopes; the partial envelope keeps the returned address or id in the top-level receipt outputs — which the write_address step merges onto the artifact."
+          "description": "Single ApiNode -> /api/llm-bridge. metadata.cinatra.tools declares the one tool this step may use, the LinkedIn connector's linkedin_post_publish, which the model reaches through the injected Cinatra self-MCP; the step is offered that tool and no other, and metadata.cinatra.toolboxes is not declared. This node is the publishing step (publishes: true): the run stops in front of it on the host's publish confirmation, which shows the post and its destination (publishRows) and lets a person release or decline it; the recipe keeps no confirmation of its own. What is published is the revision the review approved: the revision the person continued with, or the successor a Regenerate made and the person then approved. The node emits addressPatch — the three literal address keys, each the empty string in the partial and failure envelopes; the partial envelope keeps the returned address or id in the top-level receipt outputs — which the write_address step merges onto the artifact."
         }
       }
     },
