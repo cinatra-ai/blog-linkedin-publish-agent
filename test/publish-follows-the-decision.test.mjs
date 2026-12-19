@@ -8,11 +8,13 @@
 // package.json:
 //
 //   1. The post is made in one step only, and that step is reached only
-//      through the steps in front of it. No step is a way round it; the one
-//      step that branches is the check of the review's answer, in front of the
-//      read of the words, and its other branches only fail the run (a
-//      run_refuse step, then a closing message); no other
-//      step names a tool the platform holds for a decision.
+//      through the steps in front of it. No step is a way round it; the steps
+//      that branch are the three checks of the blog post in front of the
+//      review (its listing was read, one offered post was picked, the picked
+//      post is published on WordPress) and the check of the review's answer in
+//      front of the read of the words, and their other branches only fail the
+//      run (a run_refuse step, then a closing message); no other step names a
+//      tool the platform holds for a decision.
 //   2. The person's decision stands in front of the post, in the form the pack
 //      holds it: either the step declares that it publishes and the
 //      application asks on its own card before the step runs, or the step's
@@ -57,6 +59,12 @@ const into = (id) => edges.filter((e) => e.to === id);
 const outOf = (id) => edges.filter((e) => e.from === id);
 
 const START = "start";
+const LIST_POSTS = "list_blog_posts";
+const POSTS_BRANCH = "blog_posts_read_branch";
+const CHOICE = "blog_post_choice";
+const PICK_BRANCH = "blog_pick_branch";
+const READ_BLOG_POST = "read_blog_post";
+const ADDRESS_BRANCH = "blog_address_branch";
 const GATHER_REVIEW = "gather_review_target";
 const REVIEW = "post_review_gate";
 const READ_RECORD = "read_post_record";
@@ -69,6 +77,18 @@ const WRITE_BACK = "write_address";
 const END = "end";
 const CHAIN = [
   START,
+  LIST_POSTS,
+  "blog_posts_wrap",
+  "blog_posts_rows",
+  POSTS_BRANCH,
+  CHOICE,
+  "blog_pick_wrap",
+  "blog_pick_check",
+  PICK_BRANCH,
+  READ_BLOG_POST,
+  "blog_address_wrap",
+  "blog_address_check",
+  ADDRESS_BRANCH,
   GATHER_REVIEW,
   REVIEW,
   READ_RECORD,
@@ -81,12 +101,22 @@ const CHAIN = [
   END,
 ];
 // The closing messages of a review that approved no revision: each ends the run.
-const ENDINGS = [
+const REVIEW_ENDINGS = [
   "review_not_approved",
   "review_approved_other_artifact",
   "post_under_review_missing",
   "review_names_no_revision",
 ];
+// The closing messages of the run's first steps (cinatra-ai/cinatra#6392), each
+// with the branching step in front of its refusal and that step's way on.
+const FIRST_ENDINGS = {
+  blog_posts_unreadable: [POSTS_BRANCH, CHOICE],
+  blog_post_not_picked: [PICK_BRANCH, READ_BLOG_POST],
+  blog_post_not_published: [ADDRESS_BRANCH, GATHER_REVIEW],
+};
+const ENDINGS = [...Object.keys(FIRST_ENDINGS), ...REVIEW_ENDINGS];
+// The branching step in front of each closing message's refusal.
+const BRANCH_OF = (id) => (Object.hasOwn(FIRST_ENDINGS, id) ? FIRST_ENDINGS[id][0] : ANSWER_BRANCH);
 // In front of each closing message, the step that fails the run with that
 // message's sentence through the host's run_refuse (cinatra#5107); the closing
 // message behind it runs only if that call ever answers success.
@@ -151,7 +181,7 @@ const publish = steps[PUBLISH];
 // 1. One step posts, and it is reached only through the steps in front of it
 // ---------------------------------------------------------------------------
 
-test("the flow is the one chain of steps this suite names, whose one branch (the check of the review's answer) only ends the run, with no nested flow (red: a step added or removed, an edge around the publish step, another branching step or branch, a nested flow or a second waiting step)", () => {
+test("the flow is the one chain of steps this suite names, whose branches (the three checks of the blog post and the check of the review's answer) only end the run, with no nested flow (red: a step added or removed, an edge around the publish step, another branching step or branch, a nested flow or a third waiting step)", () => {
   const nodeIds = (oas.nodes ?? []).map(refOf);
   expect([...nodeIds].sort()).toEqual([...CHAIN, ...REFUSALS, ...ENDINGS].sort());
   expect(Object.keys(steps).sort()).toEqual([...CHAIN, ...REFUSALS, ...ENDINGS].sort());
@@ -160,18 +190,24 @@ test("the flow is the one chain of steps this suite names, whose one branch (the
   const chainEdges = edges.filter((e) => !offChain.includes(e.to) && !offChain.includes(e.from));
   expect(chainEdges.map((e) => `${e.from}>${e.to}`)).toEqual(CHAIN.slice(1).map((id, i) => `${CHAIN[i]}>${id}`));
   expect(chainEdges.filter((e) => e.branch !== undefined)).toEqual([
+    { from: POSTS_BRANCH, to: CHOICE, branch: "ok" },
+    { from: PICK_BRANCH, to: READ_BLOG_POST, branch: "picked" },
+    { from: ADDRESS_BRANCH, to: GATHER_REVIEW, branch: "has-address" },
     { from: ANSWER_BRANCH, to: READ_TEXT, branch: "approved" },
   ]);
-  // Every other branch of the check goes to a step that fails the run with the
+  // Every other branch of each check goes to a step that fails the run with the
   // closing message's sentence, then to that closing message, which goes only
   // to the end.
-  expect(outOf(ANSWER_BRANCH).filter((e) => e.to !== READ_TEXT).map((e) => e.to).sort()).toEqual([...REFUSALS].sort());
+  for (const [ending, [from, wayOn]] of Object.entries(FIRST_ENDINGS)) {
+    expect(outOf(from).filter((e) => e.to !== wayOn).map((e) => e.to), ending).toEqual([REFUSAL_OF(ending)]);
+  }
+  expect(outOf(ANSWER_BRANCH).filter((e) => e.to !== READ_TEXT).map((e) => e.to).sort()).toEqual(REVIEW_ENDINGS.map(REFUSAL_OF).sort());
   for (const id of ENDINGS) {
     const refusal = REFUSAL_OF(id);
     expect(steps[refusal].component_type, refusal).toBe("ApiNode");
     expect(steps[refusal].data.tool, refusal).toBe("run_refuse");
     expect(steps[refusal].data.input, refusal).toEqual({ sentence: steps[id].message });
-    expect(into(refusal).map((e) => e.from), refusal).toEqual([ANSWER_BRANCH]);
+    expect(into(refusal).map((e) => e.from), refusal).toEqual([BRANCH_OF(id)]);
     expect(outOf(refusal), refusal).toEqual([{ from: refusal, to: id, branch: undefined }]);
     expect(steps[id].component_type, id).toBe("OutputMessageNode");
     expect(into(id).map((e) => e.from), id).toEqual([refusal]);
@@ -181,13 +217,14 @@ test("the flow is the one chain of steps this suite names, whose one branch (the
     Object.entries(steps)
       .filter(([, c]) => c.component_type === "BranchingNode")
       .map(([id]) => id),
-    "the one branching step",
-  ).toEqual([ANSWER_BRANCH]);
+    "the branching steps",
+  ).toEqual([POSTS_BRANCH, PICK_BRANCH, ADDRESS_BRANCH, ANSWER_BRANCH]);
   const odd = Object.values(steps).filter((c) => ["FlowNode", "Flow", "ParallelFlowNode"].includes(c.component_type));
   expect(odd).toEqual([]);
-  // The one step that waits for a person is the host's review (cinatra-ai/cinatra#4762).
+  // The steps that wait for a person are the choice of the blog post (a declared
+  // choice, cinatra-ai/cinatra#6392) and the host's review (cinatra-ai/cinatra#4762).
   const waiting = Object.entries(steps).filter(([, c]) => c.component_type === "InputMessageNode").map(([id]) => id);
-  expect(waiting).toEqual([REVIEW]);
+  expect(waiting).toEqual([CHOICE, REVIEW]);
   expect(steps[START].component_type).toBe("StartNode");
   expect(steps[END].component_type).toBe("EndNode");
 });
@@ -214,13 +251,15 @@ test("the steps around the publish step are the host's own reads (the read of th
       .map(([id, c]) => [id, c.data?.tool]),
   );
   expect(tools).toEqual({
+    [LIST_POSTS]: "artifacts_list",
+    [READ_BLOG_POST]: "artifacts_get",
     [GATHER_REVIEW]: "artifacts_get",
     [READ_RECORD]: "artifacts_get",
     [READ_TEXT]: "artifact_content_read",
     [WRITE_BACK]: "objects_update",
     ...Object.fromEntries(REFUSALS.map((id) => [id, "run_refuse"])),
   });
-  for (const id of [GATHER_REVIEW, READ_RECORD, READ_TEXT, ...REFUSALS]) expect(steps[id].metadata.cinatra.riskClass).toBe("read_only");
+  for (const id of [LIST_POSTS, READ_BLOG_POST, GATHER_REVIEW, READ_RECORD, READ_TEXT, ...REFUSALS]) expect(steps[id].metadata.cinatra.riskClass).toBe("read_only");
   // No step runs the pack's code: the pack declares no tool module, and the
   // check of the review's answer is made of flow steps.
   expect(
