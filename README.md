@@ -8,7 +8,7 @@ The run stops twice. First, Cinatra reviews that version. Then the publish confi
 
 After you publish, the agent writes the address onto the post as `linkedinPublishedUrl`. It also writes the platform's id (`linkedinPublishedExternalId`) and the published version (`linkedinPublishedRevisionId`). It returns `linkedinPostUrl`, `linkedinPostExternalId` and `approved`, and creates no new document.
 
-If the version comes back cut short, nothing is posted. If you decline, nothing is published. If the publish fails, the agent returns an empty `linkedinPostUrl` with a one-line `summary`, and writes nothing onto the post.
+If the blog post has no published address (`blogPostUrl` is empty), the run fails before the review and says why: publish the blog post on WordPress first. Nothing is posted. If the version comes back cut short, nothing is posted. If you decline, nothing is published. If the publish fails, the agent returns an empty `linkedinPostUrl` with a one-line `summary`, and writes nothing onto the post.
 
 ## Works with
 
