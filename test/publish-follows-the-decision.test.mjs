@@ -298,10 +298,31 @@ test("the person's decision stands in front of the post, held by the application
   expect(post).toBeGreaterThan(confirmation);
 });
 
+test("every model step declares the tools it may use, in the form the run reads, and the list is exactly the tools its call names (red: a model step with no list, an empty list, a list that holds a tool its text does not name or misses one it names, a duplicate, a blank, a name with a space or a capital)", () => {
+  const modelSteps = apiSteps().filter(([, c]) => isModelStep(c));
+  expect(modelSteps.map(([id]) => id)).toEqual([PUBLISH]);
+  for (const [id, step] of modelSteps) {
+    const cinatra = step.metadata?.cinatra ?? {};
+    expect(Object.hasOwn(cinatra, "tools"), `${id} declares metadata.cinatra.tools`).toBe(true);
+    const list = cinatra.tools;
+    expect(Array.isArray(list), `${id}: the list is a list`).toBe(true);
+    expect(list.length, `${id}: the list is not empty`).toBeGreaterThan(0);
+    for (const name of list) {
+      expect(typeof name, `${id}: an entry is text`).toBe("string");
+      expect(name.trim(), `${id}: an entry is not blank`).not.toBe("");
+      expect(/\s/.test(name), `${id}: ${name} holds no space`).toBe(false);
+      expect(name, `${id}: ${name} is lower case`).toBe(name.toLowerCase());
+    }
+    expect(new Set(list).size, `${id}: no name twice`).toBe(list.length);
+    expect([...list].sort(), `${id}: the list is exactly the tools its call names`).toEqual(namesIn(step));
+  }
+});
+
 test("the publish step reaches the post tool through the host's own tool service, by the name the platform holds, and the manifest consumes that tool (red: a toolbox on the step, a tool list that holds more than the post tool, another name for the tool, a tool the manifest does not consume or a connector it does not depend on)", () => {
   expect(Object.hasOwn(publish.metadata.cinatra, "toolboxes")).toBe(false);
-  // A list the step declares for its tool offer holds the post tool and no other.
-  if (Object.hasOwn(publish.metadata.cinatra, "tools")) expect(publish.metadata.cinatra.tools).toEqual([POST_TOOL]);
+  // The step declares its tool offer, and the list holds the post tool and no other.
+  expect(Object.hasOwn(publish.metadata.cinatra, "tools"), "the step declares its tool list").toBe(true);
+  expect(publish.metadata.cinatra.tools).toEqual([POST_TOOL]);
   expect(namesIn(publish)).toEqual([POST_TOOL]);
   expect(recipe()).toContain(POST_TOOL);
   const consumed = (manifest.cinatra?.consumes ?? []).map((c) => c.primitive);
