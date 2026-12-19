@@ -44,6 +44,24 @@ import { expect, test } from "vitest";
 import { manifest, node, oas } from "./__tests__/contract-readers.mjs";
 
 const START = "start";
+// The run's first steps (cinatra-ai/cinatra#6392): the person picks the blog
+// post the LinkedIn post announces, and it must be published on WordPress.
+const LIST_POSTS = "list_blog_posts";
+const POSTS_WRAP = "blog_posts_wrap";
+const POSTS_ROWS = "blog_posts_rows";
+const POSTS_BRANCH = "blog_posts_read_branch";
+const CHOICE_STEP = "blog_post_choice";
+const PICK_WRAP = "blog_pick_wrap";
+const PICK_CHECK = "blog_pick_check";
+const PICK_BRANCH = "blog_pick_branch";
+const BLOG_READ_STEP = "read_blog_post";
+const ADDRESS_WRAP = "blog_address_wrap";
+const ADDRESS_CHECK = "blog_address_check";
+const ADDRESS_BRANCH = "blog_address_branch";
+const LIST_STEPS = [LIST_POSTS, POSTS_WRAP, POSTS_ROWS, POSTS_BRANCH];
+const PICK_STEPS = [CHOICE_STEP, PICK_WRAP, PICK_CHECK, PICK_BRANCH];
+const ADDRESS_STEPS = [BLOG_READ_STEP, ADDRESS_WRAP, ADDRESS_CHECK, ADDRESS_BRANCH];
+const FIRST_STEPS = [...LIST_STEPS, ...PICK_STEPS, ...ADDRESS_STEPS];
 const GATHER = "gather_review_target";
 const REVIEW = "post_review_gate";
 const RECORD = "read_post_record";
@@ -55,6 +73,7 @@ const PUBLISH = "publish";
 const WRITE = "write_address";
 
 const POST_TYPE = "@cinatra-ai/linkedin:post-draft";
+const BLOG_TYPE = "@cinatra-ai/blog-post-artifact:post";
 
 /** The host tool that fails the run with one sentence (cinatra#5107). */
 const REFUSE_TOOL = "run_refuse";
@@ -75,6 +94,43 @@ class RunRefused extends Error {
   }
 }
 const ARTIFACT = "art-post-1";
+const BLOG_POST = "art-blog-1";
+const BLOG_POST_URL = "https://blog.example.com/post/";
+
+/** An answer the host gives to a refused or failed tool call: the step raises with it. */
+class HostRefused extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/** A blog post summary as artifacts_list and artifacts_get answer it (publishedAddressOf adds the address). */
+const blogSummary = (artifactId, title, wordpressPublishedUrl) => ({
+  artifactId,
+  objectType: BLOG_TYPE,
+  title,
+  ...(wordpressPublishedUrl === undefined ? {} : { wordpressPublishedUrl }),
+});
+/** The organisation's blog posts: the one this run is about (published) and an older unpublished one. */
+const BLOG_POSTS = [blogSummary(BLOG_POST, "A blog post", BLOG_POST_URL), blogSummary("art-blog-2", "A draft", undefined)];
+
+/** The host's walk of the listing (artifacts_list with pages): `{ artifacts, nextCursor, pagesRead }`. */
+const blogPostList = (artifacts) => async ({ types }) => {
+  expect(types, "the walk names the blog post type").toEqual([BLOG_TYPE]);
+  return { artifacts, nextCursor: null, pagesRead: 1 };
+};
+
+/** The host's artifacts_get of one blog post from `posts`, refusing any other id (404). */
+const blogPostRead = (posts) => async ({ artifactId, objectType }) => {
+  expect(objectType, "the read names the blog post type").toBe(BLOG_TYPE);
+  const post = posts.find((p) => p.artifactId === artifactId);
+  if (!post) throw new HostRefused(404, `artifacts_get: ${artifactId} is not an artifact this run's organisation can see`);
+  return { artifact: post };
+};
+
+/** The choice's answer as the host builds it (hitl-gate-submit.ts choiceGateAnswerFromAction), as JSON text. */
+const pickOf = (id, title = "A blog post") => JSON.stringify({ selected: [{ id, title }] });
 const ORIGINAL = "rev-original";
 const SUCCESSOR = "rev-successor";
 const WORDS = {
@@ -173,6 +229,9 @@ async function runToThePublishCard({
   contentRead,
   linkedinArtifactId = ARTIFACT,
   refuseCall = "refuses",
+  blogList = blogPostList(BLOG_POSTS),
+  blogPick = pickOf(BLOG_POST),
+  blogRead = blogPostRead(BLOG_POSTS),
 }) {
   const reads = [];
   const calls = [];
@@ -205,7 +264,6 @@ async function runToThePublishCard({
       destinationType: "member",
       destinationId: "dest-1",
       destinationName: "My profile",
-      blogPostUrl: "https://blog.example.com/post/",
       cinatra_run_id: "run-1",
     },
   };
@@ -230,6 +288,8 @@ async function runToThePublishCard({
     refusal: null,
     failure: null,
     stoppedAt: null,
+    parkedAt: null,
+    choiceRows: null,
     checkText,
     ...rest,
   });
@@ -253,6 +313,14 @@ async function runToThePublishCard({
     if (id === PUBLISH) {
       const card = Object.fromEntries((step.metadata.cinatra.publishRows ?? []).map((r) => [r.label, inputs[r.input]]));
       return done({ publishInputs: inputs, card });
+    }
+    if (step.component_type === "InputMessageNode" && step.metadata?.cinatra?.choice) {
+      // A choice: the host draws the rows of the input the declaration names
+      // (an empty list shows the empty text, and no pick can be sent).
+      const rows = inputs[step.metadata.cinatra.choice.rowsFrom];
+      if (!Array.isArray(rows) || rows.length === 0) return done({ parkedAt: id, choiceRows: rows ?? null });
+      outputs[id] = { [step.outputs[0].title]: typeof blogPick === "function" ? blogPick(rows) : blogPick };
+      continue;
     }
     if (step.component_type === "InputMessageNode") {
       outputs[id] = { [step.outputs[0].title]: reviewDecision };
@@ -281,7 +349,21 @@ async function runToThePublishCard({
     }
     const data = fill(step.data, inputs);
     calls.push({ step: id, tool: data.tool });
-    if (data.tool === "artifacts_get") {
+    if (data.tool === "artifacts_list") {
+      reads.push({ step: id, read: "artifacts_list" });
+      try {
+        outputs[id] = await blogList(data.input);
+      } catch (e) {
+        return done({ failure: e, stoppedAt: id });
+      }
+    } else if (data.tool === "artifacts_get" && data.input.objectType === BLOG_TYPE) {
+      reads.push({ step: id, read: "artifacts_get", artifactId: data.input.artifactId });
+      try {
+        outputs[id] = await blogRead(data.input);
+      } catch (e) {
+        return done({ failure: e, stoppedAt: id });
+      }
+    } else if (data.tool === "artifacts_get") {
       reads.push({ step: id, read: "artifacts_get", artifactId: data.input.artifactId });
       const record = { artifactId: data.input.artifactId, title: "A LinkedIn post", objectType: POST_TYPE };
       // The host echoes the call's input (result_input_passthrough) or answers the record.
@@ -307,12 +389,17 @@ async function runToThePublishCard({
   }
 }
 
-/** The one read in front of the review: the record read that builds the target set. */
+/** The first reads of the run: the blog post listing and the picked blog post. */
+const LIST_READ = { step: LIST_POSTS, read: "artifacts_list" };
+const BLOG_READ = { step: BLOG_READ_STEP, read: "artifacts_get", artifactId: BLOG_POST };
+/** The read in front of the review: the record read that builds the target set. */
 const PRE_REVIEW_READ = { step: GATHER, read: "artifacts_get", artifactId: ARTIFACT };
 /** The record read right behind the review: read-only, it runs whatever the answer was. */
 const RECORD_READ = { step: RECORD, read: "artifacts_get", artifactId: ARTIFACT };
 /** The full read log of a run whose review approved `revision`, in order. */
 const APPROVED_READS = (revision) => [
+  LIST_READ,
+  BLOG_READ,
   PRE_REVIEW_READ,
   RECORD_READ,
   { step: READ, read: "content", artifactId: ARTIFACT, representationRevisionId: revision },
@@ -333,7 +420,7 @@ test("after Regenerate and an approval of the successor, the read, the card's Po
     reviewDecision: approval([{ artifactId: ARTIFACT, representationRevisionId: SUCCESSOR }]),
   });
   expect(run.refusal).toBeNull();
-  expect(run.steps).toEqual([GATHER, REVIEW, RECORD, WRAP, CHECK, BRANCH, READ, PUBLISH]);
+  expect(run.steps).toEqual([...FIRST_STEPS, GATHER, REVIEW, RECORD, WRAP, CHECK, BRANCH, READ, PUBLISH]);
   expect(run.reads).toEqual(APPROVED_READS(SUCCESSOR));
   expect(run.card.Post).toBe(WORDS[SUCCESSOR]);
   expect(run.publishInputs.postText).toBe(WORDS[SUCCESSOR]);
@@ -482,6 +569,7 @@ test.each(NO_APPROVED_REVISION)(
   async (_, reviewDecision, ending) => {
     const run = await runToThePublishCard({ reviewDecision });
     expect(run.steps, "the run fails at the check of the answer, in the run_refuse step in front of the closing message").toEqual([
+      ...FIRST_STEPS,
       GATHER,
       REVIEW,
       RECORD,
@@ -490,12 +578,16 @@ test.each(NO_APPROVED_REVISION)(
       BRANCH,
       REFUSAL_OF(ending),
     ]);
-    expect(run.reads, "the read in front of the review and the one record read behind it; no content read").toEqual([
+    expect(run.reads, "the blog post reads, the read in front of the review and the one record read behind it; no content read").toEqual([
+      LIST_READ,
+      BLOG_READ,
       PRE_REVIEW_READ,
       RECORD_READ,
     ]);
     expect(run.readsAfterReview).toEqual([RECORD_READ]);
-    expect(run.calls, "the host tools called: the two record reads and the refusal, nothing else").toEqual([
+    expect(run.calls, "the host tools called: the two blog post reads, the two record reads and the refusal, nothing else").toEqual([
+      { step: LIST_POSTS, tool: "artifacts_list" },
+      { step: BLOG_READ_STEP, tool: "artifacts_get" },
       { step: GATHER, tool: "artifacts_get" },
       { step: RECORD, tool: "artifacts_get" },
       { step: REFUSAL_OF(ending), tool: REFUSE_TOOL },
@@ -520,9 +612,11 @@ test.each(NO_APPROVED_REVISION)(
   "%s: if the run_refuse call ever answers success, the run still ends at the closing message with the same sentence, and nothing is read, written or posted (the fallback)",
   async (_, reviewDecision, ending) => {
     const run = await runToThePublishCard({ reviewDecision, refuseCall: "answers" });
-    expect(run.steps).toEqual([GATHER, REVIEW, RECORD, WRAP, CHECK, BRANCH, REFUSAL_OF(ending), ending]);
-    expect(run.reads).toEqual([PRE_REVIEW_READ, RECORD_READ]);
+    expect(run.steps).toEqual([...FIRST_STEPS, GATHER, REVIEW, RECORD, WRAP, CHECK, BRANCH, REFUSAL_OF(ending), ending]);
+    expect(run.reads).toEqual([LIST_READ, BLOG_READ, PRE_REVIEW_READ, RECORD_READ]);
     expect(run.calls).toEqual([
+      { step: LIST_POSTS, tool: "artifacts_list" },
+      { step: BLOG_READ_STEP, tool: "artifacts_get" },
       { step: GATHER, tool: "artifacts_get" },
       { step: RECORD, tool: "artifacts_get" },
       { step: REFUSAL_OF(ending), tool: REFUSE_TOOL },
@@ -731,3 +825,271 @@ test("a failed content read ends the run as a failure with the read's own error,
   expect(run.card).toBeNull();
   expect(run.calls.filter((c) => c.tool === "objects_update")).toEqual([]);
 });
+
+// THE BLOG POST IS PUBLISHED ON WORDPRESS FIRST (cinatra-ai/cinatra#6392). The
+// application's former LinkedIn publish preparation refused to post while the
+// blog post had no published WordPress address, with "Publish the blog post on
+// WordPress before publishing on LinkedIn." The run carries that rule in its
+// own first steps: it lists the organisation's blog posts (artifacts_list), asks
+// the person in a declared choice which one the LinkedIn post announces, reads
+// the picked post (artifacts_get), and a template, a jq extract and a branch
+// test the published WordPress address that read answers. Every way that ends
+// the run here ends it before the review, any other read, the publish card, the
+// write-back or a LinkedIn call.
+const NOT_PUBLISHED = "blog_post_not_published";
+const NOT_PICKED = "blog_post_not_picked";
+const UNREADABLE = "blog_posts_unreadable";
+const FIRST_ENDINGS = {
+  [NOT_PUBLISHED]:
+    "Publish the blog post on WordPress before publishing on LinkedIn: the blog post has no published address yet, so nothing is published.",
+  [NOT_PICKED]: "No blog post from the list was picked, so nothing is published.",
+  [UNREADABLE]: "The blog posts could not be read, so none can be picked and nothing is published. Start the run again later.",
+};
+
+/** Asserts a run that ended in the first steps: nothing behind them ran. */
+function expectNothingPosted(run) {
+  for (const id of [GATHER, REVIEW, READ, ...STEPS_THAT_WRITE_THE_STORE, ...STEPS_THAT_REACH_LINKEDIN]) {
+    expect(run.steps, `${id} is never reached`).not.toContain(id);
+  }
+  expect(run.card).toBeNull();
+  expect(run.publishInputs).toBeNull();
+  expect(run.calls.filter((c) => c.tool === "objects_update")).toEqual([]);
+}
+
+test("the first step is a declared choice of one blog post, its rows made by flow steps from the host's walk of the blog post listing (red: another declaration, a start input for the post, or rows from anywhere else)", () => {
+  const out = (id, branch) =>
+    oas.control_flow_connections
+      .filter((e) => refOf(e.from_node) === id && (branch === undefined || e.from_branch === branch))
+      .map((e) => refOf(e.to_node));
+  expect(out(START)).toEqual([LIST_POSTS]);
+  expect(out(LIST_POSTS)).toEqual([POSTS_WRAP]);
+  expect(out(POSTS_WRAP)).toEqual([POSTS_ROWS]);
+  expect(out(POSTS_ROWS)).toEqual([POSTS_BRANCH]);
+  expect(out(POSTS_BRANCH, "ok")).toEqual([CHOICE_STEP]);
+  expect(out(POSTS_BRANCH, "default")).toEqual([REFUSAL_OF(UNREADABLE)]);
+  expect(out(CHOICE_STEP)).toEqual([PICK_WRAP]);
+  expect(out(PICK_WRAP)).toEqual([PICK_CHECK]);
+  expect(out(PICK_CHECK)).toEqual([PICK_BRANCH]);
+  expect(out(PICK_BRANCH, "picked")).toEqual([BLOG_READ_STEP]);
+  expect(out(PICK_BRANCH, "default")).toEqual([REFUSAL_OF(NOT_PICKED)]);
+  expect(out(BLOG_READ_STEP)).toEqual([ADDRESS_WRAP]);
+  expect(out(ADDRESS_WRAP)).toEqual([ADDRESS_CHECK]);
+  expect(out(ADDRESS_CHECK)).toEqual([ADDRESS_BRANCH]);
+  expect(out(ADDRESS_BRANCH, "has-address")).toEqual([GATHER]);
+  expect(out(ADDRESS_BRANCH, "default")).toEqual([REFUSAL_OF(NOT_PUBLISHED)]);
+  expect(oas.control_flow_connections.filter((e) => refOf(e.to_node) === GATHER).map((e) => refOf(e.from_node))).toEqual([ADDRESS_BRANCH]);
+
+  const list = node(LIST_POSTS);
+  expect(list.data).toEqual({
+    tool: "artifacts_list",
+    input: { types: [BLOG_TYPE], limit: 100, pages: 10 },
+    agent_run_id: "{{ cinatra_run_id }}",
+  });
+  expect(list.metadata.cinatra.riskClass).toBe("read_only");
+  const choice = node(CHOICE_STEP);
+  expect(choice.component_type).toBe("InputMessageNode");
+  expect(choice.metadata.cinatra.choice).toEqual({
+    rowsFrom: "blogPosts",
+    selection: "one",
+    minSelected: 1,
+    question: "Which blog post does this LinkedIn post announce?",
+    submitLabel: "Continue",
+    emptyText: "There is no blog post to announce yet. Write a blog post and publish it on WordPress first, then start this agent again.",
+    errorText: "The blog posts could not be shown, so none can be picked and nothing is published.",
+  });
+  expect(choice.metadata.cinatra.surfaceGateInputs).toBe(true);
+  expect(choice.metadata.cinatra.requiresApproval).toBe(true);
+  expect(choice.inputs.map((i) => i.title)).toEqual(["blogPosts"]);
+  expect(into(CHOICE_STEP)).toEqual([`${POSTS_ROWS}.rows`]);
+  expect(into(PICK_WRAP).sort()).toEqual([`${CHOICE_STEP}.blogPostAnswer`, `${POSTS_ROWS}.rows`].sort());
+  expect(into(BLOG_READ_STEP).sort()).toEqual([`${PICK_CHECK}.artifactId`, `${START}.cinatra_run_id`].sort());
+  expect(node(BLOG_READ_STEP).data).toEqual({
+    tool: "artifacts_get",
+    input: { artifactId: "{{ blogPostArtifactId }}", objectType: BLOG_TYPE },
+    agent_run_id: "{{ cinatra_run_id }}",
+  });
+  for (const id of [POSTS_ROWS, PICK_CHECK, ADDRESS_CHECK]) {
+    expect(node(id).component_type, id).toBe("PluginExtractNode");
+    expect(node(id).retry, id).toBe(false);
+    expect(node(id).llm_config, id).toBeNull();
+  }
+  expect(into(PUBLISH, "blogPostUrl")).toEqual([`${ADDRESS_CHECK}.blogPostUrl`]);
+  expect(manifest.cinatra.dependencies.filter((d) => d.kind === "artifact").map((d) => d.packageName)).toContain(
+    "@cinatra-ai/blog-post-artifact",
+  );
+  expect(manifest.cinatra.consumes.map((c) => c.primitive)).toContain("artifacts_list");
+  // The blog post is asked for in a step, never as a start input; the address input nobody filled is gone.
+  const startMeta = node(START).metadata.cinatra;
+  expect(startMeta.required).toEqual([
+    "linkedinArtifactId",
+    "linkedinRepresentationRevisionId",
+    "linkedinAccountId",
+    "destinationType",
+    "destinationId",
+    "destinationName",
+  ]);
+  expect(oas.inputs.map((i) => i.title)).not.toContain("blogPostUrl");
+  expect(startMeta.hidden).toEqual(["linkedinAccountName", "cinatra_run_id"]);
+  // Every refusal of the first steps fails the run with its closing message's sentence.
+  for (const [ending, sentence] of Object.entries(FIRST_ENDINGS)) {
+    expect(node(REFUSAL_OF(ending)).data).toEqual({
+      tool: REFUSE_TOOL,
+      input: { sentence },
+      agent_run_id: "{{ cinatra_run_id }}",
+    });
+    expect(out(REFUSAL_OF(ending))).toEqual([ending]);
+    expect(node(ending).message).toBe(sentence);
+    expect(out(ending)).toEqual(["end"]);
+    expect(sentence.length).toBeLessThanOrEqual(400);
+    expect(sentence).not.toMatch(/[\r\n\u2028\u2029{}\/]/);
+  }
+  expect(FIRST_ENDINGS[NOT_PUBLISHED]).toContain("Publish the blog post on WordPress before publishing on LinkedIn");
+});
+
+test("the rows are every listed blog post, published or not, each with an id, a title and a line saying whether it is published on WordPress (red: an unpublished post left out, or a row the choice cannot draw)", async () => {
+  let offered = null;
+  const run = await runToThePublishCard({
+    reviewDecision: approval(THE_TARGET),
+    blogList: blogPostList([
+      ...BLOG_POSTS,
+      blogSummary("art-blog-3", null, " "),
+      blogSummary(BLOG_POST, "A blog post", BLOG_POST_URL),
+      { artifactId: "", title: "no id" },
+      "not a summary",
+    ]),
+    blogPick: (rows) => {
+      offered = rows;
+      return pickOf(BLOG_POST);
+    },
+  });
+  expect(offered, "the choice offers its rows").toEqual([
+    { id: BLOG_POST, title: "A blog post", detail: "Published on WordPress" },
+    { id: "art-blog-2", title: "A draft", detail: "Not published on WordPress yet" },
+    { id: "art-blog-3", title: "Untitled blog post", detail: "Not published on WordPress yet" },
+  ]);
+  expect(run.steps.at(-1)).toBe(PUBLISH);
+});
+
+test("a published pick posts once: the run goes on to the review and reaches the one publishing step one time, with the address read from the picked post (red: a refusal of a published post, a second way to the post, or an address from anywhere else)", async () => {
+  const address = 'https://blog.example.com/a-post/?q="x"&b=`y`';
+  const posts = [blogSummary(BLOG_POST, "A blog post", address)];
+  const run = await runToThePublishCard({
+    reviewDecision: approval(THE_TARGET),
+    blogList: blogPostList(posts),
+    blogRead: blogPostRead(posts),
+  });
+  expect(run.refusal).toBeNull();
+  expect(run.failure).toBeNull();
+  expect(run.steps).toEqual([...FIRST_STEPS, GATHER, REVIEW, RECORD, WRAP, CHECK, BRANCH, READ, PUBLISH]);
+  expect(run.steps.filter((id) => id === PUBLISH), "the publishing step is reached once").toEqual([PUBLISH]);
+  expect(STEPS_THAT_REACH_LINKEDIN, "one step posts").toEqual([PUBLISH]);
+  expect(run.reads.slice(0, 2)).toEqual([LIST_READ, BLOG_READ]);
+  expect(run.publishInputs.blogPostUrl, "the address read from the picked post reaches the publishing step unchanged").toBe(address);
+  expect(run.card.Post).toBe(WORDS[SUCCESSOR]);
+});
+
+const UNPUBLISHED = [
+  ["a blog post with no published address", undefined],
+  ["a published address that is empty", ""],
+  ["a published address of white space and line ends", " \t\r\n"],
+  ["a published address of a non-breaking space and U+FEFF", "\u00a0\ufeff"],
+  ["a published address that is not text", 7],
+];
+
+test.each(UNPUBLISHED)(
+  "an unpublished pick (%s) refuses with the former sentence through run_refuse, and nothing is posted (red: a run that goes on to the review or the publishing step)",
+  async (_, address) => {
+    const posts = [blogSummary(BLOG_POST, "A blog post", address)];
+    for (const refuseCall of ["refuses", "answers"]) {
+      const run = await runToThePublishCard({
+        reviewDecision: approval(THE_TARGET),
+        blogList: blogPostList(posts),
+        blogRead: blogPostRead(posts),
+        refuseCall,
+      });
+      const tail = refuseCall === "refuses" ? [REFUSAL_OF(NOT_PUBLISHED)] : [REFUSAL_OF(NOT_PUBLISHED), NOT_PUBLISHED];
+      expect(run.steps).toEqual([...FIRST_STEPS, ...tail]);
+      expect(run.refusal).toBe(FIRST_ENDINGS[NOT_PUBLISHED]);
+      if (refuseCall === "refuses") {
+        expect(run.failure).toBeInstanceOf(RunRefused);
+        expect(run.failure.sentence).toBe(FIRST_ENDINGS[NOT_PUBLISHED]);
+      }
+      expect(run.reads).toEqual([LIST_READ, BLOG_READ]);
+      expectNothingPosted(run);
+    }
+  },
+);
+
+test("a post the listing showed as published but that has no address when read is refused all the same: the check reads the post as it is now", async () => {
+  const run = await runToThePublishCard({
+    reviewDecision: approval(THE_TARGET),
+    blogList: blogPostList([blogSummary(BLOG_POST, "A blog post", BLOG_POST_URL)]),
+    blogRead: blogPostRead([blogSummary(BLOG_POST, "A blog post", undefined)]),
+  });
+  expect(run.stoppedAt).toBe(REFUSAL_OF(NOT_PUBLISHED));
+  expectNothingPosted(run);
+});
+
+test("one pick is required: an answer that picks no offered row, or more than one, ends the run with its sentence and nothing is read or posted (red: a pick that names no offered row reaches the read)", async () => {
+  const answers = [
+    "",
+    "not JSON",
+    JSON.stringify({ selected: [] }),
+    JSON.stringify({ selected: [{ id: "art-other", title: "Not offered" }] }),
+    JSON.stringify({
+      selected: [
+        { id: BLOG_POST, title: "A blog post" },
+        { id: "art-blog-2", title: "A draft" },
+      ],
+    }),
+    JSON.stringify({ selected: [{ title: "No id" }] }),
+    JSON.stringify(JSON.stringify({ selected: [{ id: BLOG_POST, title: "A blog post" }] })),
+  ];
+  for (const blogPick of answers) {
+    const run = await runToThePublishCard({ reviewDecision: approval(THE_TARGET), blogPick });
+    expect(run.steps, blogPick).toEqual([...LIST_STEPS, ...PICK_STEPS, REFUSAL_OF(NOT_PICKED)]);
+    expect(run.refusal).toBe(FIRST_ENDINGS[NOT_PICKED]);
+    expect(run.reads).toEqual([LIST_READ]);
+    expectNothingPosted(run);
+  }
+});
+
+test("an empty list: the choice shows its empty text and offers nothing to pick, so the run cannot go on and nothing is read or posted", async () => {
+  const run = await runToThePublishCard({ reviewDecision: approval(THE_TARGET), blogList: blogPostList([]) });
+  expect(run.parkedAt).toBe(CHOICE_STEP);
+  expect(run.choiceRows).toEqual([]);
+  expect(run.steps).toEqual([...LIST_STEPS, CHOICE_STEP]);
+  expect(run.reads).toEqual([LIST_READ]);
+  expect(node(CHOICE_STEP).metadata.cinatra.choice.emptyText).toContain("publish it on WordPress first");
+  expectNothingPosted(run);
+});
+
+test("a listing the host answers with no list fails the run with its sentence through run_refuse; it is never offered as an empty list", async () => {
+  const run = await runToThePublishCard({
+    reviewDecision: approval(THE_TARGET),
+    blogList: async () => ({ artifacts: "not a list", nextCursor: null }),
+  });
+  expect(run.steps).toEqual([...LIST_STEPS, REFUSAL_OF(UNREADABLE)]);
+  expect(run.refusal).toBe(FIRST_ENDINGS[UNREADABLE]);
+  expect(run.failure).toBeInstanceOf(RunRefused);
+  expectNothingPosted(run);
+});
+
+const READ_FAILURES = [
+  ["the listing is refused (the blog post type not admitted)", { blogList: async () => { throw new HostRefused(403, "artifacts_list: the type is not one this agent declares as an artifact dependency"); } }, LIST_POSTS],
+  ["the listing fails (a store fault)", { blogList: async () => { throw new HostRefused(500, "The tool call failed unexpectedly."); } }, LIST_POSTS],
+  ["the picked post no longer exists or this run cannot see it", { blogRead: blogPostRead([]) }, BLOG_READ_STEP],
+  ["the picked post is of another type", { blogRead: async ({ artifactId }) => { throw new HostRefused(403, `artifacts_get: ${artifactId} is not an artifact of the type ${BLOG_TYPE}`); } }, BLOG_READ_STEP],
+  ["the read of the picked post fails (a store fault)", { blogRead: async () => { throw new HostRefused(500, "The tool call failed unexpectedly."); } }, BLOG_READ_STEP],
+];
+
+test.each(READ_FAILURES)(
+  "%s: the run fails at that read with the host's reason, fail closed, and nothing is posted (red: a run that goes on past the read)",
+  async (_, start, at) => {
+    const run = await runToThePublishCard({ reviewDecision: approval(THE_TARGET), ...start });
+    expect(run.stoppedAt).toBe(at);
+    expect(run.steps.at(-1)).toBe(at);
+    expect(run.failure).toBeInstanceOf(HostRefused);
+    expectNothingPosted(run);
+  },
+);

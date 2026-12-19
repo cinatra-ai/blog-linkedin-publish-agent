@@ -36,13 +36,13 @@ const dataInto = (id, input) =>
     .filter((e) => ref(e.destination_node) === id && e.destination_input === input)
     .map((e) => `${ref(e.source_node)}.${e.source_output}`);
 
-/** The node ids in control-flow order, from the start node, through the approved branch of the check. */
+/** The node ids in control-flow order, from the start node, through the way-on branch of each check. */
 function chain() {
   const out = [];
   for (let at = ref(oas.start_node); at && !out.includes(at); ) {
     out.push(at);
     const out$ = (oas.control_flow_connections ?? []).filter((e) => ref(e.from_node) === at);
-    const next = (out$.length > 1 ? out$.filter((e) => e.from_branch === "approved") : out$).map((e) => ref(e.to_node));
+    const next = (out$.length > 1 ? out$.filter((e) => ["ok", "picked", "has-address", "approved"].includes(e.from_branch)) : out$).map((e) => ref(e.to_node));
     at = next.length === 1 ? next[0] : undefined;
   }
   return out;
@@ -52,12 +52,31 @@ test("a review step comes before the publishing step in the run (red: the review
   const order = chain();
   expect(order.indexOf(REVIEW)).toBeGreaterThan(-1);
   expect(order.indexOf(PUBLISH)).toBeGreaterThan(order.indexOf(REVIEW));
-  // The one branch is the check of the review's answer behind the review: every
-  // road to the publish passes the review and that check.
+  // In front of the review the run's first steps (cinatra-ai/cinatra#6392)
+  // branch three times: the blog post listing was read, one offered post was
+  // picked, and the picked post is published on WordPress. Behind the review the
+  // check of its answer branches. Every road to the publish passes all of them.
   const branching = edges.filter(([from]) => edges.filter(([f]) => f === from).length > 1).map(([from]) => from);
-  expect([...new Set(branching)]).toEqual(["review_answer_branch"]);
-  expect(order.slice(0, 7)).toEqual([
+  expect([...new Set(branching)]).toEqual([
+    "blog_posts_read_branch",
+    "blog_pick_branch",
+    "blog_address_branch",
+    "review_answer_branch",
+  ]);
+  expect(order.slice(0, 19)).toEqual([
     "start",
+    "list_blog_posts",
+    "blog_posts_wrap",
+    "blog_posts_rows",
+    "blog_posts_read_branch",
+    "blog_post_choice",
+    "blog_pick_wrap",
+    "blog_pick_check",
+    "blog_pick_branch",
+    "read_blog_post",
+    "blog_address_wrap",
+    "blog_address_check",
+    "blog_address_branch",
     GATHER,
     REVIEW,
     "read_post_record",
