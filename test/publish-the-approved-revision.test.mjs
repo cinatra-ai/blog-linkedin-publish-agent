@@ -913,7 +913,10 @@ test("the first step is a declared choice of one blog post, its rows made by flo
     expect(node(id).retry, id).toBe(false);
     expect(node(id).llm_config, id).toBeNull();
   }
-  expect(into(PUBLISH, "blogPostUrl")).toEqual([`${ADDRESS_CHECK}.blogPostUrl`]);
+  // The address is only checked: nothing hands it to the publishing step, and the check answers only its verdict.
+  expect(node(PUBLISH).inputs.map((i) => i.title)).not.toContain("blogPostUrl");
+  expect(oas.data_flow_connections.filter((e) => refOf(e.destination_node) === PUBLISH).map((e) => e.destination_input)).not.toContain("blogPostUrl");
+  expect(node(ADDRESS_CHECK).outputs.map((o) => o.title)).toEqual(["verdict"]);
   expect(manifest.cinatra.dependencies.filter((d) => d.kind === "artifact").map((d) => d.packageName)).toContain(
     "@cinatra-ai/blog-post-artifact",
   );
@@ -970,7 +973,7 @@ test("the rows are every listed blog post, published or not, each with an id, a 
   expect(run.steps.at(-1)).toBe(PUBLISH);
 });
 
-test("a published pick posts once: the run goes on to the review and reaches the one publishing step one time, with the address read from the picked post (red: a refusal of a published post, a second way to the post, or an address from anywhere else)", async () => {
+test("a published pick posts once: the run goes on to the review and reaches the one publishing step one time, and the post is the approved revision's text exactly as written, with no address added (red: a refusal of a published post, a second way to the post, or the blog address handed to the post)", async () => {
   const address = 'https://blog.example.com/a-post/?q="x"&b=`y`';
   const posts = [blogSummary(BLOG_POST, "A blog post", address)];
   const run = await runToThePublishCard({
@@ -984,8 +987,16 @@ test("a published pick posts once: the run goes on to the review and reaches the
   expect(run.steps.filter((id) => id === PUBLISH), "the publishing step is reached once").toEqual([PUBLISH]);
   expect(STEPS_THAT_REACH_LINKEDIN, "one step posts").toEqual([PUBLISH]);
   expect(run.reads.slice(0, 2)).toEqual([LIST_READ, BLOG_READ]);
-  expect(run.publishInputs.blogPostUrl, "the address read from the picked post reaches the publishing step unchanged").toBe(address);
+  // The words posted are the approved revision's, unchanged: the publishing step
+  // is given no address, and its instruction posts postText as given.
+  expect(run.publishInputs.postText).toBe(WORDS[SUCCESSOR]);
   expect(run.card.Post).toBe(WORDS[SUCCESSOR]);
+  expect(Object.hasOwn(run.publishInputs, "blogPostUrl"), "the publishing step is given no blog address").toBe(false);
+  expect(Object.values(run.publishInputs).some((v) => typeof v === "string" && v.includes(address))).toBe(false);
+  const instruction = `${node(PUBLISH).data.system}\n${node(PUBLISH).data.user}`;
+  expect(instruction).not.toContain("blogPostUrl");
+  expect(instruction).not.toMatch(/append/i);
+  expect(node(PUBLISH).data.system).toContain("`content` is `postText`, exactly as given: you add nothing to it, no address and no line of your own.");
 });
 
 const UNPUBLISHED = [
