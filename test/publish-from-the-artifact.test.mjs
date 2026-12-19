@@ -50,11 +50,12 @@ test("the artifact reference is what the person is asked for", () => {
     "destinationType",
     "destinationId",
     "destinationName",
+    "blogPostArtifactId",
   ]);
   expect(
     meta.hidden,
-    "the blog address is filled in at the publishing step, never guessed at the start",
-  ).toContain("blogPostUrl");
+    "the blog address is read from the blog post (cinatra-ai/cinatra#6392), never asked at the start",
+  ).not.toContain("blogPostUrl");
 });
 
 test("the copy comes from the revision the review APPROVED, read through the host's own content read", () => {
