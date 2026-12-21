@@ -16,7 +16,6 @@ import {
   node,
   oas,
   oasText,
-  passthroughNodes,
   titles,
 } from "./__tests__/contract-readers.mjs";
 
@@ -122,7 +121,7 @@ test("the agent emits no new artifact — it annotates the one it was handed", (
 });
 
 test("the address is written back onto the SAME artifact, through the host's write-back primitive", () => {
-  const write = passthroughNodes().get("objects_update");
+  const write = node("write_address");
   expect(write, "a deterministic node writes through objects_update").toBeTruthy();
   expect(
     write.data.input.objectId,
@@ -183,8 +182,30 @@ function renderLeaf(text, values) {
   return tojsonText(value);
 }
 
+test("the same address is written onto the blog post the person picked, through the same primitive and the same leaf, in front of the write onto the artifact", () => {
+  const writes = Object.entries(oas.$referenced_components)
+    .filter(([, c]) => c?.component_type === "ApiNode" && c?.data?.tool === "objects_update")
+    .map(([id]) => id);
+  expect(writes.sort()).toEqual(["write_address", "write_blog_post_address"]);
+  const blog = node("write_blog_post_address");
+  expect(blog.url).toBe(node("write_address").url);
+  expect(blog.data.input.objectId, "the write lands on the blog post that was picked and read").toBe("{{ blogPostArtifactId }}");
+  expect(blog.data.input.data).toBe(node("write_address").data.input.data);
+  const from = (input) =>
+    oas.data_flow_connections
+      .filter((e) => e.destination_node.$component_ref === "write_blog_post_address" && e.destination_input === input)
+      .map((e) => `${e.source_node.$component_ref}.${e.source_output}`);
+  expect(from("blogPostArtifactId"), "the id of the pick the read used").toEqual(["blog_pick_check.artifactId"]);
+  expect(from("addressPatch")).toEqual(["publish.addressPatch"]);
+  expect(blog.metadata.cinatra.riskClass).not.toBe("read_only");
+  expect(blog.metadata.cinatra.addressPatchKeys).toEqual(ADDRESS_KEYS);
+  expect(artifactDependencies(), "the blog post type is a declared dependency").toContain("@cinatra-ai/blog-post-artifact");
+  const range = manifest.cinatra.dependencies.find((d) => d.packageName === "@cinatra-ai/blog-post-artifact").versionConstraint.range;
+  expect(range, "the version that declares the LinkedIn published keys, so the read returns them").toBe("^0.1.6");
+});
+
 test("the write-back leaf renders the patch as JSON text of exactly its three declared members", () => {
-  const leaf = passthroughNodes().get("objects_update").data.input.data;
+  const leaf = node("write_address").data.input.data;
   const declared = Object.keys(
     bridgeNode().outputs.find((o) => o.title === "addressPatch").json_schema.properties,
   );
@@ -376,7 +397,7 @@ test("the run reports the address as written only when a patch was built", () =>
 });
 
 test("the patch's key space is declared closed, not only described", () => {
-  const write = passthroughNodes().get("objects_update");
+  const write = node("write_address");
   expect(
     write.metadata.cinatra.addressPatchKeys,
     "the allowlist is a declaration the next leg can read",

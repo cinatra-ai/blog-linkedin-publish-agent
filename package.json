@@ -1,8 +1,8 @@
 {
   "name": "@cinatra-ai/blog-linkedin-publish-agent",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "license": "Apache-2.0",
-  "description": "Publishes the LinkedIn post ARTIFACT revision a person continued with to a connected LinkedIn destination and writes the address back onto that artifact. Takes an artifact reference (linkedinArtifactId + linkedinRepresentationRevisionId), posts the revision the host's review approved (that revision, or the successor a Regenerate made), waits at the host's publish confirmation before anything goes out, posts through the LinkedIn connector, and merges the address onto the artifact's data. Returns a receipt, never a new artifact — the LinkedIn writer authors the post, this agent does not.",
+  "description": "Publishes the LinkedIn post ARTIFACT revision a person continued with to a connected LinkedIn destination and writes the address back onto that artifact and onto the blog post it announces, refusing a blog post that already has a LinkedIn post. Takes an artifact reference (linkedinArtifactId + linkedinRepresentationRevisionId), posts the revision the host's review approved (that revision, or the successor a Regenerate made), waits at the host's publish confirmation before anything goes out, posts through the LinkedIn connector, and merges the address onto the artifact's data. Returns a receipt, never a new artifact — the LinkedIn writer authors the post, this agent does not.",
   "type": "module",
   "scripts": {
     "test": "vitest run"
@@ -33,7 +33,7 @@
         "edgeType": "runtime",
         "versionConstraint": {
           "kind": "semver-range",
-          "range": "^0.1.0"
+          "range": "^0.1.6"
         },
         "requirement": "required",
         "kind": "artifact"

@@ -73,6 +73,7 @@ const ANSWER_CHECK = "review_answer_check";
 const ANSWER_BRANCH = "review_answer_branch";
 const READ_TEXT = "read_post_text";
 const PUBLISH = "publish";
+const WRITE_BLOG = "write_blog_post_address";
 const WRITE_BACK = "write_address";
 const END = "end";
 const CHAIN = [
@@ -97,6 +98,7 @@ const CHAIN = [
   ANSWER_BRANCH,
   READ_TEXT,
   PUBLISH,
+  WRITE_BLOG,
   WRITE_BACK,
   END,
 ];
@@ -113,6 +115,8 @@ const FIRST_ENDINGS = {
   blog_posts_unreadable: [POSTS_BRANCH, CHOICE],
   blog_post_not_picked: [PICK_BRANCH, READ_BLOG_POST],
   blog_post_not_published: [ADDRESS_BRANCH, GATHER_REVIEW],
+  // A blog post that already has its LinkedIn post (cinatra-ai/cinatra#6392, step 4).
+  blog_post_already_on_linkedin: [ADDRESS_BRANCH, GATHER_REVIEW],
 };
 const ENDINGS = [...Object.keys(FIRST_ENDINGS), ...REVIEW_ENDINGS];
 // The branching step in front of each closing message's refusal.
@@ -198,8 +202,12 @@ test("the flow is the one chain of steps this suite names, whose branches (the t
   // Every other branch of each check goes to a step that fails the run with the
   // closing message's sentence, then to that closing message, which goes only
   // to the end.
+  const refusalsOf = {};
   for (const [ending, [from, wayOn]] of Object.entries(FIRST_ENDINGS)) {
-    expect(outOf(from).filter((e) => e.to !== wayOn).map((e) => e.to), ending).toEqual([REFUSAL_OF(ending)]);
+    (refusalsOf[from] ??= { wayOn, refusals: [] }).refusals.push(REFUSAL_OF(ending));
+  }
+  for (const [from, { wayOn, refusals }] of Object.entries(refusalsOf)) {
+    expect(outOf(from).filter((e) => e.to !== wayOn).map((e) => e.to).sort(), from).toEqual([...refusals].sort());
   }
   expect(outOf(ANSWER_BRANCH).filter((e) => e.to !== READ_TEXT).map((e) => e.to).sort()).toEqual(REVIEW_ENDINGS.map(REFUSAL_OF).sort());
   for (const id of ENDINGS) {
@@ -231,7 +239,8 @@ test("the flow is the one chain of steps this suite names, whose branches (the t
 
 test("the publish step is the only model step and is reached only from the read of the pinned words (red: a second way into the publish step, or a second model step)", () => {
   expect(into(PUBLISH).map((e) => e.from)).toEqual([READ_TEXT]);
-  expect(outOf(PUBLISH).map((e) => e.to)).toEqual([WRITE_BACK]);
+  expect(outOf(PUBLISH).map((e) => e.to)).toEqual([WRITE_BLOG]);
+  expect(outOf(WRITE_BLOG).map((e) => e.to)).toEqual([WRITE_BACK]);
   expect(apiSteps().filter(([, c]) => isModelStep(c)).map(([id]) => id)).toEqual([PUBLISH]);
   expect(publish.component_type).toBe("ApiNode");
   expect(publish.metadata?.cinatra?.riskClass).toBe("write");
@@ -256,6 +265,7 @@ test("the steps around the publish step are the host's own reads (the read of th
     [GATHER_REVIEW]: "artifacts_get",
     [READ_RECORD]: "artifacts_get",
     [READ_TEXT]: "artifact_content_read",
+    [WRITE_BLOG]: "objects_update",
     [WRITE_BACK]: "objects_update",
     ...Object.fromEntries(REFUSALS.map((id) => [id, "run_refuse"])),
   });

@@ -70,6 +70,7 @@ const CHECK = "review_answer_check";
 const BRANCH = "review_answer_branch";
 const READ = "read_post_text";
 const PUBLISH = "publish";
+const WRITE_BLOG = "write_blog_post_address";
 const WRITE = "write_address";
 
 const POST_TYPE = "@cinatra-ai/linkedin:post-draft";
@@ -232,10 +233,13 @@ async function runToThePublishCard({
   blogList = blogPostList(BLOG_POSTS),
   blogPick = pickOf(BLOG_POST),
   blogRead = blogPostRead(BLOG_POSTS),
+  publishAnswer,
 }) {
   const reads = [];
   const calls = [];
   const steps = [];
+  const writes = [];
+  let published = null;
   let cut = null;
   let checkText = null;
   // The host's content read (cinatra-ai/cinatra, src/lib/artifacts/extension-artifact-reads.ts):
@@ -285,6 +289,8 @@ async function runToThePublishCard({
     callsAfterReview: cut === null ? [] : calls.slice(cut.calls),
     publishInputs: null,
     card: null,
+    ...published,
+    writes,
     refusal: null,
     failure: null,
     stoppedAt: null,
@@ -312,7 +318,13 @@ async function runToThePublishCard({
     const inputs = inputsOf(id);
     if (id === PUBLISH) {
       const card = Object.fromEntries((step.metadata.cinatra.publishRows ?? []).map((r) => [r.label, inputs[r.input]]));
-      return done({ publishInputs: inputs, card });
+      if (publishAnswer === undefined) return done({ publishInputs: inputs, card });
+      // The person released the post on the card, and the step posted: its
+      // answer is the envelope the case gives (the model step is not run).
+      published = { publishInputs: inputs, card };
+      calls.push({ step: id, tool: "linkedin_post_publish" });
+      outputs[id] = publishAnswer;
+      continue;
     }
     if (step.component_type === "InputMessageNode" && step.metadata?.cinatra?.choice) {
       // A choice: the host draws the rows of the input the declaration names
@@ -346,6 +358,14 @@ async function runToThePublishCard({
       const rest = oas.control_flow_connections.filter((e) => refOf(e.from_node) === id).map((e) => refOf(e.to_node));
       expect(rest.map((to) => node(to).component_type), `${id} leads only to the end`).toEqual(["EndNode"]);
       return done({ refusal: step.message, stoppedAt: id });
+    }
+    if (step.data?.tool === "objects_update") {
+      // The write-back: the leaf renders the patch, or {} (merges nothing).
+      calls.push({ step: id, tool: "objects_update" });
+      const objectId = fill(step.data.input.objectId, inputs);
+      writes.push({ step: id, objectId, data: JSON.parse(renderWriteLeaf(step.data.input.data, inputs)) });
+      outputs[id] = { ok: true, changeSetId: `cs-${writes.length}` };
+      continue;
     }
     const data = fill(step.data, inputs);
     calls.push({ step: id, tool: data.tool });
@@ -387,6 +407,24 @@ async function runToThePublishCard({
       throw new Error(`the run reached ${id} (${data.tool}) before the publishing step`);
     }
   }
+}
+
+/**
+ * Renders a write-back leaf as the runtime does for the leaf's one form: under
+ * its condition (each named member of the patch present and not empty) the
+ * patch as JSON text, else {}. Any other form throws.
+ */
+function renderWriteLeaf(leaf, inputs) {
+  const body = leaf.replace(/\{#[\s\S]*?#\}/g, "");
+  const m = /^\{% if ([^%]*) %\}\{\{ (\w+) \| tojson \}\}\{% else %\}\{\}\{% endif %\}$/.exec(body);
+  if (!m) throw new Error(`a write-back leaf this trace does not render: ${body}`);
+  const value = inputs[m[2]] ?? {};
+  const names = [...m[1].matchAll(/\('(\w+)' in (\w+) and (\w+)\['(\w+)'\]\)/g)].map((t) => {
+    if (t[2] !== m[2] || t[3] !== m[2] || t[4] !== t[1]) throw new Error(`a condition term this trace does not read: ${t[0]}`);
+    return t[1];
+  });
+  if (names.length === 0) throw new Error("the write-back leaf has no condition");
+  return names.every((n) => Object.hasOwn(value, n) && value[n]) ? JSON.stringify(value) : "{}";
 }
 
 /** The first reads of the run: the blog post listing and the picked blog post. */
@@ -592,7 +630,7 @@ test.each(NO_APPROVED_REVISION)(
       { step: RECORD, tool: "artifacts_get" },
       { step: REFUSAL_OF(ending), tool: REFUSE_TOOL },
     ]);
-    expect(STEPS_THAT_WRITE_THE_STORE).toEqual([WRITE]);
+    expect(STEPS_THAT_WRITE_THE_STORE).toEqual([WRITE_BLOG, WRITE]);
     expect(STEPS_THAT_REACH_LINKEDIN).toEqual([PUBLISH]);
     for (const id of [...STEPS_THAT_WRITE_THE_STORE, ...STEPS_THAT_REACH_LINKEDIN, READ]) {
       expect(run.steps, `${id} is never reached`).not.toContain(id);
@@ -838,12 +876,14 @@ test("a failed content read ends the run as a failure with the read's own error,
 // write-back or a LinkedIn call.
 const NOT_PUBLISHED = "blog_post_not_published";
 const NOT_PICKED = "blog_post_not_picked";
+const ALREADY_ON_LINKEDIN = "blog_post_already_on_linkedin";
 const UNREADABLE = "blog_posts_unreadable";
 const FIRST_ENDINGS = {
   [NOT_PUBLISHED]:
     "Publish the blog post on WordPress before publishing on LinkedIn: the blog post has no published address yet, so nothing is published.",
   [NOT_PICKED]: "No blog post from the list was picked, so nothing is published.",
   [UNREADABLE]: "The blog posts could not be read, so none can be picked and nothing is published. Start the run again later.",
+  [ALREADY_ON_LINKEDIN]: "A LinkedIn post has already been published for this blog post, so nothing is published.",
 };
 
 /** Asserts a run that ended in the first steps: nothing behind them ran. */
@@ -877,6 +917,7 @@ test("the first step is a declared choice of one blog post, its rows made by flo
   expect(out(ADDRESS_CHECK)).toEqual([ADDRESS_BRANCH]);
   expect(out(ADDRESS_BRANCH, "has-address")).toEqual([GATHER]);
   expect(out(ADDRESS_BRANCH, "default")).toEqual([REFUSAL_OF(NOT_PUBLISHED)]);
+  expect(out(ADDRESS_BRANCH, "has-linkedin-post")).toEqual([REFUSAL_OF(ALREADY_ON_LINKEDIN)]);
   expect(oas.control_flow_connections.filter((e) => refOf(e.to_node) === GATHER).map((e) => refOf(e.from_node))).toEqual([ADDRESS_BRANCH]);
 
   const list = node(LIST_POSTS);
@@ -947,6 +988,7 @@ test("the first step is a declared choice of one blog post, its rows made by flo
     expect(sentence).not.toMatch(/[\r\n\u2028\u2029{}\/]/);
   }
   expect(FIRST_ENDINGS[NOT_PUBLISHED]).toContain("Publish the blog post on WordPress before publishing on LinkedIn");
+  expect(FIRST_ENDINGS[ALREADY_ON_LINKEDIN]).toContain("A LinkedIn post has already been published for this blog post");
 });
 
 test("the rows are every listed blog post, published or not, each with an id, a title and a line saying whether it is published on WordPress (red: an unpublished post left out, or a row the choice cannot draw)", async () => {
@@ -1104,3 +1146,158 @@ test.each(READ_FAILURES)(
     expectNothingPosted(run);
   },
 );
+
+// A BLOG POST GETS ONE LINKEDIN POST (cinatra-ai/cinatra#6392, step 4). The
+// application's former LinkedIn publish preparation refused a second LinkedIn
+// post for the same blog post with "A LinkedIn post has already been published
+// for this blog post." The run carries that rule in its own steps: after the
+// post went out, a write-back step writes the LinkedIn address onto the blog
+// post the person picked (objects_update, only behind the publish card and only
+// when LinkedIn returned the address and the id), and the check in front of the
+// review refuses a blog post that already carries one.
+const LINKEDIN_URL = "https://www.linkedin.com/feed/update/urn:li:share:1/";
+const LINKEDIN_ID = "urn:li:share:1";
+const PUBLISHED_PATCH = {
+  linkedinPublishedUrl: LINKEDIN_URL,
+  linkedinPublishedExternalId: LINKEDIN_ID,
+  linkedinPublishedRevisionId: SUCCESSOR,
+};
+const EMPTY_PATCH = { linkedinPublishedUrl: "", linkedinPublishedExternalId: "", linkedinPublishedRevisionId: "" };
+/** The publishing step's answer: the published envelope, or the failure envelope with the empty patch. */
+const publishedAnswer = (patch = PUBLISHED_PATCH) => ({
+  linkedinArtifactId: ARTIFACT,
+  linkedinRepresentationRevisionId: SUCCESSOR,
+  linkedinPostUrl: patch.linkedinPublishedUrl,
+  linkedinPostExternalId: patch.linkedinPublishedExternalId,
+  addressPatch: patch,
+  addressWritten: patch.linkedinPublishedUrl !== "",
+  approved: true,
+  summary: "Posted.",
+});
+/** A published blog post as the read answers it, with the given LinkedIn fields. */
+const blogPostWith = (fields) => ({ ...blogSummary(BLOG_POST, "A blog post", BLOG_POST_URL), ...fields });
+
+const ON_LINKEDIN = [
+  ["the address and the id of its LinkedIn post", { linkedinPublishedUrl: LINKEDIN_URL, linkedinPublishedExternalId: LINKEDIN_ID, linkedinPublishedRevisionId: ORIGINAL }],
+  ["only the address of its LinkedIn post", { linkedinPublishedUrl: LINKEDIN_URL }],
+  ["only the id of its LinkedIn post", { linkedinPublishedExternalId: LINKEDIN_ID }],
+];
+
+test.each(ON_LINKEDIN)(
+  "a blog post that already carries %s refuses before the review with the former sentence through run_refuse, and nothing is posted (red: a second LinkedIn post for the blog post)",
+  async (_, fields) => {
+    const posts = [blogPostWith(fields)];
+    for (const refuseCall of ["refuses", "answers"]) {
+      const run = await runToThePublishCard({
+        reviewDecision: approval(THE_TARGET),
+        blogList: blogPostList(posts),
+        blogRead: blogPostRead(posts),
+        refuseCall,
+        publishAnswer: publishedAnswer(),
+      });
+      const tail =
+        refuseCall === "refuses" ? [REFUSAL_OF(ALREADY_ON_LINKEDIN)] : [REFUSAL_OF(ALREADY_ON_LINKEDIN), ALREADY_ON_LINKEDIN];
+      expect(run.steps).toEqual([...FIRST_STEPS, ...tail]);
+      expect(run.refusal).toBe(FIRST_ENDINGS[ALREADY_ON_LINKEDIN]);
+      expect(run.refusal).toContain("A LinkedIn post has already been published for this blog post");
+      if (refuseCall === "refuses") {
+        expect(run.failure).toBeInstanceOf(RunRefused);
+        expect(run.failure.sentence).toBe(FIRST_ENDINGS[ALREADY_ON_LINKEDIN]);
+      }
+      expect(run.reads).toEqual([LIST_READ, BLOG_READ]);
+      expect(run.calls.filter((c) => c.tool === "linkedin_post_publish")).toEqual([]);
+      expect(run.writes).toEqual([]);
+      expectNothingPosted(run);
+    }
+  },
+);
+
+test("a blog post with a LinkedIn address but no WordPress address is refused as not on WordPress: WordPress first (red: the LinkedIn check in front of the WordPress check)", async () => {
+  const posts = [{ ...blogSummary(BLOG_POST, "A blog post", undefined), linkedinPublishedUrl: LINKEDIN_URL }];
+  const run = await runToThePublishCard({
+    reviewDecision: approval(THE_TARGET),
+    blogList: blogPostList(posts),
+    blogRead: blogPostRead(posts),
+  });
+  expect(run.stoppedAt).toBe(REFUSAL_OF(NOT_PUBLISHED));
+  expectNothingPosted(run);
+});
+
+test.each([
+  ["empty", ""],
+  ["white space and line ends", " \t\r\n"],
+  ["not text", 7],
+])(
+  "a LinkedIn address and id that are %s are no LinkedIn post: the run goes on to the review and the publishing step (red: a blank value read as a post)",
+  async (_, value) => {
+    const posts = [blogPostWith({ linkedinPublishedUrl: value, linkedinPublishedExternalId: value })];
+    const run = await runToThePublishCard({
+      reviewDecision: approval(THE_TARGET),
+      blogList: blogPostList(posts),
+      blogRead: blogPostRead(posts),
+    });
+    expect(run.refusal).toBeNull();
+    expect(run.steps.at(-1)).toBe(PUBLISH);
+  },
+);
+
+test("the normal case posts once and writes the LinkedIn address onto the blog post, then onto the LinkedIn post artifact; a second run for that blog post is refused (red: no write onto the blog post, a write before the card, or a second post)", async () => {
+  // The store the runs read and write: one published blog post.
+  const store = { [BLOG_POST]: blogSummary(BLOG_POST, "A blog post", BLOG_POST_URL) };
+  const reads = async ({ artifactId, objectType }) => blogPostRead(Object.values(store))({ artifactId, objectType });
+  const run = await runToThePublishCard({
+    reviewDecision: approval(THE_TARGET),
+    blogList: blogPostList(Object.values(store)),
+    blogRead: reads,
+    publishAnswer: publishedAnswer(),
+  });
+  expect(run.refusal).toBeNull();
+  expect(run.failure).toBeNull();
+  expect(run.steps).toEqual([...FIRST_STEPS, GATHER, REVIEW, RECORD, WRAP, CHECK, BRANCH, READ, PUBLISH, WRITE_BLOG, WRITE]);
+  expect(run.card.Post, "the card in front of the post showed the approved words").toBe(WORDS[SUCCESSOR]);
+  expect(run.calls.filter((c) => c.tool === "linkedin_post_publish"), "one post").toEqual([{ step: PUBLISH, tool: "linkedin_post_publish" }]);
+  const order = run.calls.map((c) => c.step);
+  expect(order.indexOf(WRITE_BLOG), "the writes come after the post").toBeGreaterThan(order.indexOf(PUBLISH));
+  expect(run.writes).toEqual([
+    { step: WRITE_BLOG, objectId: BLOG_POST, data: PUBLISHED_PATCH },
+    { step: WRITE, objectId: ARTIFACT, data: PUBLISHED_PATCH },
+  ]);
+  // objects_update merges the patch onto the blog post's data; the artifact read
+  // returns the declared published fields. A second run for this blog post stops.
+  for (const w of run.writes) if (store[w.objectId]) store[w.objectId] = { ...store[w.objectId], ...w.data };
+  const again = await runToThePublishCard({
+    reviewDecision: approval(THE_TARGET),
+    blogList: blogPostList(Object.values(store)),
+    blogRead: reads,
+    publishAnswer: publishedAnswer(),
+  });
+  expect(again.stoppedAt).toBe(REFUSAL_OF(ALREADY_ON_LINKEDIN));
+  expect(again.refusal).toBe(FIRST_ENDINGS[ALREADY_ON_LINKEDIN]);
+  expect(again.writes).toEqual([]);
+  expectNothingPosted(again);
+});
+
+test.each([
+  ["a failed publish (the empty patch)", EMPTY_PATCH],
+  ["a partial result (no id from LinkedIn)", { ...PUBLISHED_PATCH, linkedinPublishedExternalId: "" }],
+  ["a partial result (no address from LinkedIn)", { ...PUBLISHED_PATCH, linkedinPublishedUrl: "" }],
+])(
+  "%s writes nothing onto the blog post or the artifact (red: a half address on the blog post)",
+  async (_, patch) => {
+    const run = await runToThePublishCard({ reviewDecision: approval(THE_TARGET), publishAnswer: publishedAnswer(patch) });
+    expect(run.steps.slice(-3)).toEqual([PUBLISH, WRITE_BLOG, WRITE]);
+    expect(run.writes).toEqual([
+      { step: WRITE_BLOG, objectId: BLOG_POST, data: {} },
+      { step: WRITE, objectId: ARTIFACT, data: {} },
+    ]);
+  },
+);
+
+test("the write onto the blog post takes the picked blog post and the publishing step's patch, and is reached only behind the publishing step (red: a start input, another blog post, or a way around the card)", () => {
+  expect(into(WRITE_BLOG, "blogPostArtifactId")).toEqual([`${PICK_CHECK}.artifactId`]);
+  expect(into(BLOG_READ_STEP, "blogPostArtifactId")).toEqual([`${PICK_CHECK}.artifactId`]);
+  expect(into(WRITE_BLOG, "addressPatch")).toEqual([`${PUBLISH}.addressPatch`]);
+  const from = oas.control_flow_connections.filter((e) => refOf(e.to_node) === WRITE_BLOG).map((e) => refOf(e.from_node));
+  expect(from).toEqual([PUBLISH]);
+  expect(node(PUBLISH).metadata.cinatra.publishes, "the card stands in front of the publishing step").toBe(true);
+});

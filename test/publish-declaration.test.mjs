@@ -73,6 +73,14 @@ test("the write-back step writes but does not publish", () => {
   expect(node("write_address").metadata.cinatra.publishes).toBe(false);
 });
 
+test("the write onto the blog post writes but does not publish, and writes with the same leaf and the same closed keys", () => {
+  const blog = node("write_blog_post_address");
+  expect(blog.metadata.cinatra.publishes).toBe(false);
+  expect(blog.metadata.cinatra.riskClass).toBe("write");
+  expect(blog.data.input.data).toBe(node("write_address").data.input.data);
+  expect(blog.metadata.cinatra.addressPatchKeys).toEqual(patchMembers());
+});
+
 test("every step that can reach a connector declares publishes, and no id takes the gate prefix", () => {
   const undeclared = [];
   const malformed = [];
@@ -88,13 +96,13 @@ test("every step that can reach a connector declares publishes, and no id takes 
   }
   expect(undeclared, "the pack check refuses an undeclared step").toEqual([]);
   expect(malformed, "publishes is a JSON boolean or absent").toEqual([]);
-  // The flow's whole publishes key set is two steps, both declared on purpose.
+  // The flow's whole publishes key set is three steps, each declared on purpose.
   expect(
     Object.entries(components)
       .filter(([, c]) => has(cinatraOf(c), "publishes"))
       .map(([id]) => id)
       .sort(),
-  ).toEqual(["publish", "write_address"]);
+  ).toEqual(["publish", "write_address", "write_blog_post_address"]);
   const reserved = everyObject(oas)
     .flatMap(([path, o]) => [
       ...[o.id, o.$component_ref].filter((v) => typeof v === "string").map((v) => [path, v]),
