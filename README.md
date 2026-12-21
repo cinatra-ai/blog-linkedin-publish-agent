@@ -8,7 +8,7 @@ The run first lists your organisation's blog posts, each marked as published on 
 
 After the pick, the run stops twice: Cinatra's review of that version, then the publish confirmation, which shows the post and its destination read-only. Only the version the review approved goes out: yours, or the new one a Regenerate made. The agent drafts nothing; change the words in the review.
 
-After publishing, the agent writes `linkedinPublishedUrl`, `linkedinPublishedExternalId` and `linkedinPublishedRevisionId` onto the post and the blog post. It returns `linkedinPostUrl`, `linkedinPostExternalId`, `approved`, `addressWritten` and `summary`, and creates no new document. If the text comes back cut short, nothing is posted. If the publish fails, or LinkedIn returns no address and id, nothing is written.
+After publishing, the agent writes `linkedinPublishedUrl`, `linkedinPublishedExternalId` and `linkedinPublishedRevisionId` onto the post and the blog post. It returns `linkedinPostUrl`, `linkedinPostExternalId`, `approved`, `addressWritten` and `summary`, and creates no new document. If the text comes back cut short, nothing is posted. If the publish fails, nothing is written. If a run posted but could not write the address onto the post, a new run with the same post and version writes it from the blog post and posts nothing.
 
 ## Works with
 

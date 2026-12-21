@@ -182,21 +182,23 @@ function renderLeaf(text, values) {
   return tojsonText(value);
 }
 
-test("the same address is written onto the blog post the person picked, through the same primitive and the same leaf, in front of the write onto the artifact", () => {
+test("the address is written onto the blog post the person picked, through the same primitive, in front of the write onto the artifact", () => {
   const writes = Object.entries(oas.$referenced_components)
     .filter(([, c]) => c?.component_type === "ApiNode" && c?.data?.tool === "objects_update")
     .map(([id]) => id);
-  expect(writes.sort()).toEqual(["write_address", "write_blog_post_address"]);
+  expect(writes.sort()).toEqual(["repair_linkedin_address", "write_address", "write_blog_post_address"]);
   const blog = node("write_blog_post_address");
   expect(blog.url).toBe(node("write_address").url);
   expect(blog.data.input.objectId, "the write lands on the blog post that was picked and read").toBe("{{ blogPostArtifactId }}");
-  expect(blog.data.input.data).toBe(node("write_address").data.input.data);
   const from = (input) =>
     oas.data_flow_connections
       .filter((e) => e.destination_node.$component_ref === "write_blog_post_address" && e.destination_input === input)
       .map((e) => `${e.source_node.$component_ref}.${e.source_output}`);
   expect(from("blogPostArtifactId"), "the id of the pick the read used").toEqual(["blog_pick_check.artifactId"]);
-  expect(from("addressPatch")).toEqual(["publish.addressPatch"]);
+  // The receipt LinkedIn returned, which a partial result keeps, and the pinned revision.
+  expect(from("linkedinPostUrl")).toEqual(["publish.linkedinPostUrl"]);
+  expect(from("linkedinPostExternalId")).toEqual(["publish.linkedinPostExternalId"]);
+  expect(from("linkedinRepresentationRevisionId")).toEqual(["publish.linkedinRepresentationRevisionId"]);
   expect(blog.metadata.cinatra.riskClass).not.toBe("read_only");
   expect(blog.metadata.cinatra.addressPatchKeys).toEqual(ADDRESS_KEYS);
   expect(artifactDependencies(), "the blog post type is a declared dependency").toContain("@cinatra-ai/blog-post-artifact");
