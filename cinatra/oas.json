@@ -3,7 +3,7 @@
   "component_type": "Flow",
   "id": "blog-linkedin-publish-agent-flow",
   "name": "Blog LinkedIn Publish Agent",
-  "description": "Publishes the LinkedIn post ARTIFACT revision a person continued with to a connected LinkedIn destination, and writes the address back onto that artifact. The flow takes an artifact reference (linkedinArtifactId + linkedinRepresentationRevisionId), never raw text and never a blog record: a deterministic step reads the artifact's record and a step reads the approved revision's words through the host's dependency-scoped artifact reads (artifacts_get + artifact_content_read, admitted by this package's declared @cinatra-ai/linkedin-artifacts edge); first of all, the run lists the organisation's blog posts (artifacts_list, admitted by the declared @cinatra-ai/blog-post-artifact edge) and asks the person, in a declared choice, which blog post the LinkedIn post announces; it reads the picked post (artifacts_get) and the flow's own check (a template, a jq extract and a branch) fails the run with one sentence (the host's run_refuse) when the post carries no published WordPress address, because the blog post is published on WordPress before its LinkedIn post; before anything is read for posting, the run parks on the host's review of exactly that revision (a projection step names it as the review target set and a review step marked with cinatra.artifactReview opens the host's review card), because the host opens a publish card only after an approved review earlier in the same run; the review's answer names the revision the person approved (that revision, or the successor a Regenerate made), and the read of the copy, the publish card and the post take that revision from the answer, never the revision the run started with; the flow's own check of the answer (a template, a jq extract and a branch) goes on only for an approval of exactly the artifact under review and one non-blank revision, and otherwise fails the run before the read with one sentence that says why (the host's run_refuse); the orchestration step is declared as the publishing step, so the run stops in front of it on the host's publish confirmation and nothing goes out before a person releases it; it then posts through the LinkedIn connector (linkedin_post_publish); a second deterministic step merges the address onto the artifact's data through objects_update. The publish returns a receipt, never a new artifact — the LinkedIn writer authors the post, this agent does not.",
+  "description": "Publishes the LinkedIn post ARTIFACT revision a person continued with to a connected LinkedIn destination, and writes the address back onto that artifact. The flow takes an artifact reference (linkedinArtifactId + linkedinRepresentationRevisionId), never raw text and never a blog record: a deterministic step reads the artifact's record and a step reads the approved revision's words through the host's dependency-scoped artifact reads (artifacts_get + artifact_content_read, admitted by this package's declared @cinatra-ai/linkedin-artifacts edge); first of all, the run lists the organisation's blog posts (artifacts_list, admitted by the declared @cinatra-ai/blog-post-artifact edge) and asks the person, in a declared choice, which blog post the LinkedIn post announces; it reads the picked post (artifacts_get) and the flow's own check (a template, a jq extract and a branch) fails the run with one sentence (the host's run_refuse) when the post carries no published WordPress address, because the blog post is published on WordPress before its LinkedIn post, and with another sentence when the post already carries the address or id of a LinkedIn post (linkedinPublishedUrl, linkedinPublishedExternalId), because a blog post gets one LinkedIn post; before anything is read for posting, the run parks on the host's review of exactly that revision (a projection step names it as the review target set and a review step marked with cinatra.artifactReview opens the host's review card), because the host opens a publish card only after an approved review earlier in the same run; the review's answer names the revision the person approved (that revision, or the successor a Regenerate made), and the read of the copy, the publish card and the post take that revision from the answer, never the revision the run started with; the flow's own check of the answer (a template, a jq extract and a branch) goes on only for an approval of exactly the artifact under review and one non-blank revision, and otherwise fails the run before the read with one sentence that says why (the host's run_refuse); the orchestration step is declared as the publishing step, so the run stops in front of it on the host's publish confirmation and nothing goes out before a person releases it; it then posts through the LinkedIn connector (linkedin_post_publish); two deterministic steps then merge the address through objects_update, first onto the picked blog post's data (the record a later run refuses on; written whenever LinkedIn reported a created post, also a partial result), then onto the artifact's data; a later run started with the same artifact and revision that finds the blog post marked but needs the artifact's address writes it from the blog post and posts nothing. The publish returns a receipt, never a new artifact — the LinkedIn writer authors the post, this agent does not.",
   "metadata": {
     "cinatra": {
       "type": "flow",
@@ -149,6 +149,18 @@
       "$component_ref": "blog_post_not_published"
     },
     {
+      "$component_ref": "refuse_blog_post_already_on_linkedin"
+    },
+    {
+      "$component_ref": "blog_post_already_on_linkedin"
+    },
+    {
+      "$component_ref": "read_marker_revision"
+    },
+    {
+      "$component_ref": "repair_linkedin_address"
+    },
+    {
       "$component_ref": "gather_review_target"
     },
     {
@@ -195,6 +207,9 @@
     },
     {
       "$component_ref": "publish"
+    },
+    {
+      "$component_ref": "write_blog_post_address"
     },
     {
       "$component_ref": "write_address"
@@ -432,6 +447,68 @@
     },
     {
       "component_type": "ControlFlowEdge",
+      "name": "blog_address_branch_has-linkedin-post_to_refuse_blog_post_already_on_linkedin",
+      "from_node": {
+        "$component_ref": "blog_address_branch"
+      },
+      "from_branch": "has-linkedin-post",
+      "to_node": {
+        "$component_ref": "refuse_blog_post_already_on_linkedin"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "refuse_blog_post_already_on_linkedin_to_blog_post_already_on_linkedin",
+      "from_node": {
+        "$component_ref": "refuse_blog_post_already_on_linkedin"
+      },
+      "to_node": {
+        "$component_ref": "blog_post_already_on_linkedin"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "blog_post_already_on_linkedin_to_end",
+      "from_node": {
+        "$component_ref": "blog_post_already_on_linkedin"
+      },
+      "to_node": {
+        "$component_ref": "end"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "blog_address_branch_repair_to_read_marker_revision",
+      "from_node": {
+        "$component_ref": "blog_address_branch"
+      },
+      "from_branch": "repair",
+      "to_node": {
+        "$component_ref": "read_marker_revision"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "read_marker_revision_to_repair_linkedin_address",
+      "from_node": {
+        "$component_ref": "read_marker_revision"
+      },
+      "to_node": {
+        "$component_ref": "repair_linkedin_address"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "repair_linkedin_address_to_refuse_blog_post_already_on_linkedin",
+      "from_node": {
+        "$component_ref": "repair_linkedin_address"
+      },
+      "to_node": {
+        "$component_ref": "refuse_blog_post_already_on_linkedin"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
       "name": "gather_review_target_to_post_review_gate",
       "from_node": {
         "$component_ref": "gather_review_target"
@@ -627,9 +704,19 @@
     },
     {
       "component_type": "ControlFlowEdge",
-      "name": "publish_to_write_address",
+      "name": "publish_to_write_blog_post_address",
       "from_node": {
         "$component_ref": "publish"
+      },
+      "to_node": {
+        "$component_ref": "write_blog_post_address"
+      }
+    },
+    {
+      "component_type": "ControlFlowEdge",
+      "name": "write_blog_post_address_to_write_address",
+      "from_node": {
+        "$component_ref": "write_blog_post_address"
       },
       "to_node": {
         "$component_ref": "write_address"
@@ -817,6 +904,18 @@
     },
     {
       "component_type": "DataFlowEdge",
+      "name": "start_linkedinRepresentationRevisionId_to_blog_address_wrap_linkedinRepresentationRevisionId",
+      "source_node": {
+        "$component_ref": "start"
+      },
+      "source_output": "linkedinRepresentationRevisionId",
+      "destination_node": {
+        "$component_ref": "blog_address_wrap"
+      },
+      "destination_input": "linkedinRepresentationRevisionId"
+    },
+    {
+      "component_type": "DataFlowEdge",
       "name": "blog_address_wrap_output_to_blog_address_check_text",
       "source_node": {
         "$component_ref": "blog_address_wrap"
@@ -848,6 +947,114 @@
       "source_output": "cinatra_run_id",
       "destination_node": {
         "$component_ref": "refuse_blog_post_not_published"
+      },
+      "destination_input": "cinatra_run_id"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "start_cinatra_run_id_to_refuse_blog_post_already_on_linkedin_cinatra_run_id",
+      "source_node": {
+        "$component_ref": "start"
+      },
+      "source_output": "cinatra_run_id",
+      "destination_node": {
+        "$component_ref": "refuse_blog_post_already_on_linkedin"
+      },
+      "destination_input": "cinatra_run_id"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "start_linkedinArtifactId_to_read_marker_revision_linkedinArtifactId",
+      "source_node": {
+        "$component_ref": "start"
+      },
+      "source_output": "linkedinArtifactId",
+      "destination_node": {
+        "$component_ref": "read_marker_revision"
+      },
+      "destination_input": "linkedinArtifactId"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "blog_address_check_markerRevision_to_read_marker_revision_markerRevision",
+      "source_node": {
+        "$component_ref": "blog_address_check"
+      },
+      "source_output": "markerRevision",
+      "destination_node": {
+        "$component_ref": "read_marker_revision"
+      },
+      "destination_input": "markerRevision"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "start_cinatra_run_id_to_read_marker_revision_cinatra_run_id",
+      "source_node": {
+        "$component_ref": "start"
+      },
+      "source_output": "cinatra_run_id",
+      "destination_node": {
+        "$component_ref": "read_marker_revision"
+      },
+      "destination_input": "cinatra_run_id"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "read_marker_revision_artifactId_to_repair_linkedin_address_linkedinArtifactId",
+      "source_node": {
+        "$component_ref": "read_marker_revision"
+      },
+      "source_output": "artifactId",
+      "destination_node": {
+        "$component_ref": "repair_linkedin_address"
+      },
+      "destination_input": "linkedinArtifactId"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "blog_address_check_markerUrl_to_repair_linkedin_address_markerUrl",
+      "source_node": {
+        "$component_ref": "blog_address_check"
+      },
+      "source_output": "markerUrl",
+      "destination_node": {
+        "$component_ref": "repair_linkedin_address"
+      },
+      "destination_input": "markerUrl"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "blog_address_check_markerId_to_repair_linkedin_address_markerId",
+      "source_node": {
+        "$component_ref": "blog_address_check"
+      },
+      "source_output": "markerId",
+      "destination_node": {
+        "$component_ref": "repair_linkedin_address"
+      },
+      "destination_input": "markerId"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "read_marker_revision_representationRevisionId_to_repair_linkedin_address_markerRevision",
+      "source_node": {
+        "$component_ref": "read_marker_revision"
+      },
+      "source_output": "representationRevisionId",
+      "destination_node": {
+        "$component_ref": "repair_linkedin_address"
+      },
+      "destination_input": "markerRevision"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "start_cinatra_run_id_to_repair_linkedin_address_cinatra_run_id",
+      "source_node": {
+        "$component_ref": "start"
+      },
+      "source_output": "cinatra_run_id",
+      "destination_node": {
+        "$component_ref": "repair_linkedin_address"
       },
       "destination_input": "cinatra_run_id"
     },
@@ -1213,6 +1420,66 @@
     },
     {
       "component_type": "DataFlowEdge",
+      "name": "blog_pick_check_artifactId_to_write_blog_post_address_blogPostArtifactId",
+      "source_node": {
+        "$component_ref": "blog_pick_check"
+      },
+      "source_output": "artifactId",
+      "destination_node": {
+        "$component_ref": "write_blog_post_address"
+      },
+      "destination_input": "blogPostArtifactId"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "publish_linkedinPostUrl_to_write_blog_post_address_linkedinPostUrl",
+      "source_node": {
+        "$component_ref": "publish"
+      },
+      "source_output": "linkedinPostUrl",
+      "destination_node": {
+        "$component_ref": "write_blog_post_address"
+      },
+      "destination_input": "linkedinPostUrl"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "publish_linkedinPostExternalId_to_write_blog_post_address_linkedinPostExternalId",
+      "source_node": {
+        "$component_ref": "publish"
+      },
+      "source_output": "linkedinPostExternalId",
+      "destination_node": {
+        "$component_ref": "write_blog_post_address"
+      },
+      "destination_input": "linkedinPostExternalId"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "publish_linkedinRepresentationRevisionId_to_write_blog_post_address_linkedinRepresentationRevisionId",
+      "source_node": {
+        "$component_ref": "publish"
+      },
+      "source_output": "linkedinRepresentationRevisionId",
+      "destination_node": {
+        "$component_ref": "write_blog_post_address"
+      },
+      "destination_input": "linkedinRepresentationRevisionId"
+    },
+    {
+      "component_type": "DataFlowEdge",
+      "name": "start_cinatra_run_id_to_write_blog_post_address_cinatra_run_id",
+      "source_node": {
+        "$component_ref": "start"
+      },
+      "source_output": "cinatra_run_id",
+      "destination_node": {
+        "$component_ref": "write_blog_post_address"
+      },
+      "destination_input": "cinatra_run_id"
+    },
+    {
+      "component_type": "DataFlowEdge",
       "name": "publish_linkedinArtifactId_to_end_linkedinArtifactId",
       "source_node": {
         "$component_ref": "publish"
@@ -1315,7 +1582,7 @@
             "linkedinAccountName",
             "cinatra_run_id"
           ],
-          "inputContract": "An ARTIFACT REFERENCE, never raw text and never a blog record: the LinkedIn post artifact and the exact representation revision the person continued with. The blog post the LinkedIn post announces is not a start input: the run's first step asks the person to pick it from the organisation's blog posts (a declared choice), then reads the picked post and takes its published WordPress address from it; a blog post without one fails the run before the review."
+          "inputContract": "An ARTIFACT REFERENCE, never raw text and never a blog record: the LinkedIn post artifact and the exact representation revision the person continued with. The blog post the LinkedIn post announces is not a start input: the run's first step asks the person to pick it from the organisation's blog posts (a declared choice), then reads the picked post and takes its published WordPress address from it; a blog post without one, or one that already carries a LinkedIn post's address, fails the run before the review."
         }
       },
       "inputs": [
@@ -1790,7 +2057,7 @@
           "riskClass": "read_only",
           "requiresApproval": false,
           "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
-          "description": "The host's dependency-scoped read (artifacts_get) of the picked blog post, bound to the blog post type, so the check behind it reads the post's state as it is now, not as it was listed. Its record carries the published WordPress address (wordpressPublishedUrl) when the WordPress publish wrote one. A post that no longer exists or that this run cannot see, an artifact of another type, or a read that fails stops the run here with the host's reason, before the review, any other read, the publish card, the write-back or a LinkedIn call. It writes nothing."
+          "description": "The host's dependency-scoped read (artifacts_get) of the picked blog post, bound to the blog post type, so the check behind it reads the post's state as it is now, not as it was listed. Its record carries the published WordPress address (wordpressPublishedUrl) when the WordPress publish wrote one. It carries the address and the id of a LinkedIn post (linkedinPublishedUrl, linkedinPublishedExternalId) when this agent posted one for it before (write_blog_post_address). A post that no longer exists or that this run cannot see, an artifact of another type, or a read that fails stops the run here with the host's reason, before the review, any other read, the publish card, the write-back or a LinkedIn call. It writes nothing."
         }
       }
     },
@@ -1802,7 +2069,7 @@
         "cinatra": {
           "riskClass": "read_only",
           "requiresApproval": false,
-          "description": "Hands the blog post's record (the artifact read_blog_post answered) to blog_address_check as ONE JSON object, every backtick written as \\u0060. It reads nothing and calls nothing."
+          "description": "Hands the blog post's record (the artifact read_blog_post answered) and the revision this run was started with to blog_address_check as ONE JSON object, every backtick written as \\u0060. It reads nothing and calls nothing."
         }
       },
       "inputs": [
@@ -1810,6 +2077,11 @@
           "title": "artifact",
           "type": "object",
           "default": {}
+        },
+        {
+          "title": "linkedinRepresentationRevisionId",
+          "type": "string",
+          "default": ""
         }
       ],
       "outputs": [
@@ -1823,19 +2095,19 @@
       ],
       "input_mapping": {},
       "output_mapping": {},
-      "template": "{\"artifact\": {{ artifact | tojson | replace('`', '\\\\u0060') }}}",
+      "template": "{\"artifact\": {{ artifact | tojson | replace('`', '\\\\u0060') }}, \"revision\": {{ linkedinRepresentationRevisionId | tojson | replace('`', '\\\\u0060') }}}",
       "component_plugin_name": "NodesPlugin",
       "component_plugin_version": "26.1.0"
     },
     "blog_address_check": {
       "component_type": "PluginExtractNode",
       "id": "blog_address_check",
-      "name": "Check that the blog post is published on WordPress",
+      "name": "Check that the blog post is published on WordPress and has no LinkedIn post yet",
       "metadata": {
         "cinatra": {
           "riskClass": "read_only",
           "requiresApproval": false,
-          "description": "The blog post must be published on WordPress before its LinkedIn post. has-address when the record carries a published WordPress address (wordpressPublishedUrl, a string that is not blank as JavaScript's trim reads it), else no-address. The address is only checked: it is not handed on, and the LinkedIn post is posted exactly as the review approved it. A program error leaves the defaults, so the verdict is \"\" and the run takes the refusal branch."
+          "description": "The blog post must be published on WordPress before its LinkedIn post, and a blog post gets one LinkedIn post. no-address when the record carries no published WordPress address (wordpressPublishedUrl, a string that is not blank as JavaScript's trim reads it). has-address when it carries neither the address nor the id of a LinkedIn post (linkedinPublishedUrl, linkedinPublishedExternalId), which this agent writes onto the blog post after a post went out. repair when it carries the address, the id and the revision of a LinkedIn post and that revision is the one this run was started with: the post went out from this run's LinkedIn post artifact, and the repair branch writes the address onto that artifact from the blog post, then refuses; nothing is posted. has-linkedin-post in every other case with a LinkedIn address or id. markerUrl, markerId and markerRevision are the blog post's LinkedIn values as text, for the repair branch only; the LinkedIn post is posted exactly as the review approved it. A program error leaves the defaults, so the verdict is \"\" and the run takes the refusal branch."
         }
       },
       "inputs": [
@@ -1849,6 +2121,21 @@
           "title": "verdict",
           "type": "string",
           "default": ""
+        },
+        {
+          "title": "markerUrl",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "title": "markerId",
+          "type": "string",
+          "default": ""
+        },
+        {
+          "title": "markerRevision",
+          "type": "string",
+          "default": ""
         }
       ],
       "branches": [
@@ -1857,7 +2144,10 @@
       "input_mapping": {},
       "output_mapping": {},
       "output_values": {
-        "verdict": "def ws: \"[\\t\\n\\u000b\\f\\r    -     　﻿]\"; def jstrim: sub(\"\\\\A\" + ws + \"+\"; \"\") | sub(ws + \"+\\\\z\"; \"\"); def blank: type != \"string\" or jstrim == \"\"; def text: if type == \"string\" then . else \"\" end; def list: if type == \"array\" then . else [] end; def address: [.artifact | if type == \"object\" then .wordpressPublishedUrl else null end] | .[0]; if (address | blank) then \"no-address\" else \"has-address\" end"
+        "verdict": "def ws: \"[\\t\\n\\u000b\\f\\r    -     　﻿]\"; def jstrim: sub(\"\\\\A\" + ws + \"+\"; \"\") | sub(ws + \"+\\\\z\"; \"\"); def blank: type != \"string\" or jstrim == \"\"; def text: if type == \"string\" then . else \"\" end; def list: if type == \"array\" then . else [] end; def address: [.artifact | if type == \"object\" then .wordpressPublishedUrl else null end] | .[0]; def linkedin_url: [.artifact | if type == \"object\" then .linkedinPublishedUrl else null end] | .[0]; def linkedin_id: [.artifact | if type == \"object\" then .linkedinPublishedExternalId else null end] | .[0]; def linkedin_rev: [.artifact | if type == \"object\" then .linkedinPublishedRevisionId else null end] | .[0]; if (address | blank) then \"no-address\" elif ((linkedin_url | blank) and (linkedin_id | blank)) then \"has-address\" elif ((linkedin_url | blank | not) and (linkedin_id | blank | not) and (linkedin_rev | blank | not) and (linkedin_rev == .revision)) then \"repair\" else \"has-linkedin-post\" end",
+        "markerUrl": "def ws: \"[\\t\\n\\u000b\\f\\r    -     　﻿]\"; def jstrim: sub(\"\\\\A\" + ws + \"+\"; \"\") | sub(ws + \"+\\\\z\"; \"\"); def blank: type != \"string\" or jstrim == \"\"; def text: if type == \"string\" then . else \"\" end; def list: if type == \"array\" then . else [] end; def address: [.artifact | if type == \"object\" then .wordpressPublishedUrl else null end] | .[0]; def linkedin_url: [.artifact | if type == \"object\" then .linkedinPublishedUrl else null end] | .[0]; def linkedin_id: [.artifact | if type == \"object\" then .linkedinPublishedExternalId else null end] | .[0]; def linkedin_rev: [.artifact | if type == \"object\" then .linkedinPublishedRevisionId else null end] | .[0]; linkedin_url | text",
+        "markerId": "def ws: \"[\\t\\n\\u000b\\f\\r    -     　﻿]\"; def jstrim: sub(\"\\\\A\" + ws + \"+\"; \"\") | sub(ws + \"+\\\\z\"; \"\"); def blank: type != \"string\" or jstrim == \"\"; def text: if type == \"string\" then . else \"\" end; def list: if type == \"array\" then . else [] end; def address: [.artifact | if type == \"object\" then .wordpressPublishedUrl else null end] | .[0]; def linkedin_url: [.artifact | if type == \"object\" then .linkedinPublishedUrl else null end] | .[0]; def linkedin_id: [.artifact | if type == \"object\" then .linkedinPublishedExternalId else null end] | .[0]; def linkedin_rev: [.artifact | if type == \"object\" then .linkedinPublishedRevisionId else null end] | .[0]; linkedin_id | text",
+        "markerRevision": "def ws: \"[\\t\\n\\u000b\\f\\r    -     　﻿]\"; def jstrim: sub(\"\\\\A\" + ws + \"+\"; \"\") | sub(ws + \"+\\\\z\"; \"\"); def blank: type != \"string\" or jstrim == \"\"; def text: if type == \"string\" then . else \"\" end; def list: if type == \"array\" then . else [] end; def address: [.artifact | if type == \"object\" then .wordpressPublishedUrl else null end] | .[0]; def linkedin_url: [.artifact | if type == \"object\" then .linkedinPublishedUrl else null end] | .[0]; def linkedin_id: [.artifact | if type == \"object\" then .linkedinPublishedExternalId else null end] | .[0]; def linkedin_rev: [.artifact | if type == \"object\" then .linkedinPublishedRevisionId else null end] | .[0]; linkedin_rev | text"
       },
       "llm_config": null,
       "retry": false,
@@ -1867,12 +2157,12 @@
     "blog_address_branch": {
       "component_type": "BranchingNode",
       "id": "blog_address_branch",
-      "name": "Go on only when the blog post is published on WordPress",
+      "name": "Go on only when the blog post is published on WordPress and has no LinkedIn post yet",
       "metadata": {
         "cinatra": {
           "riskClass": "read_only",
           "requiresApproval": false,
-          "description": "has-address goes on to the review; every other verdict fails the run with one sentence (a run_refuse step, its closing message behind it as the fallback), before the review, any other read, the publish card, the write-back or a LinkedIn call."
+          "description": "has-address goes on to the review. has-linkedin-post fails the run with the sentence that a LinkedIn post was already published for this blog post; repair first writes that post's address onto this run's LinkedIn post artifact (read_marker_revision, repair_linkedin_address), then fails the run with the same sentence; every other verdict fails the run with the sentence that the blog post is not published on WordPress (each a run_refuse step, its closing message behind it as the fallback), before the review, the publish card or a LinkedIn call."
         }
       },
       "inputs": [
@@ -1884,10 +2174,14 @@
       "outputs": [],
       "branches": [
         "default",
-        "has-address"
+        "has-address",
+        "has-linkedin-post",
+        "repair"
       ],
       "mapping": {
-        "has-address": "has-address"
+        "has-address": "has-address",
+        "has-linkedin-post": "has-linkedin-post",
+        "repair": "repair"
       }
     },
     "refuse_blog_post_not_published": {
@@ -1929,6 +2223,159 @@
       "metadata": {
         "cinatra": {
           "purpose": "plain-language-ending-of-a-blog-post-that-is-not-published"
+        }
+      }
+    },
+    "refuse_blog_post_already_on_linkedin": {
+      "component_type": "ApiNode",
+      "id": "refuse_blog_post_already_on_linkedin",
+      "name": "The run fails with the refusal's sentence",
+      "url": "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+      "http_method": "POST",
+      "data": {
+        "tool": "run_refuse",
+        "input": {
+          "sentence": "A LinkedIn post has already been published for this blog post, so nothing is published."
+        },
+        "agent_run_id": "{{ cinatra_run_id }}"
+      },
+      "inputs": [
+        {
+          "title": "cinatra_run_id",
+          "type": "string",
+          "default": ""
+        }
+      ],
+      "outputs": [],
+      "metadata": {
+        "cinatra": {
+          "riskClass": "read_only",
+          "requiresApproval": false,
+          "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
+          "description": "Fails the run with this branch's one sentence through the host's run_refuse: the host answers it as it answers a tool module's refusal (403 with the sentence), so this step raises and the run ends FAILED with the sentence; it reads and writes nothing. The closing message behind it shows the same sentence and is reached only if the call ever answers success, so the run still ends with the refusal and nothing is read, written or published. On a host without run_refuse the call is refused as not on the allowlist, which fails the run too."
+        }
+      }
+    },
+    "blog_post_already_on_linkedin": {
+      "component_type": "OutputMessageNode",
+      "id": "blog_post_already_on_linkedin",
+      "name": "Nothing is published again",
+      "inputs": [],
+      "message": "A LinkedIn post has already been published for this blog post, so nothing is published.",
+      "metadata": {
+        "cinatra": {
+          "purpose": "plain-language-ending-of-a-blog-post-that-already-has-a-linkedin-post"
+        }
+      }
+    },
+    "read_marker_revision": {
+      "component_type": "ApiNode",
+      "id": "read_marker_revision",
+      "name": "Prove that the blog post's LinkedIn revision is a revision of this run's LinkedIn post artifact",
+      "url": "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+      "http_method": "POST",
+      "data": {
+        "tool": "artifact_content_read",
+        "input": {
+          "artifactId": "{{ linkedinArtifactId }}",
+          "representationRevisionId": "{{ markerRevision }}",
+          "objectType": "@cinatra-ai/linkedin:post-draft"
+        },
+        "agent_run_id": "{{ cinatra_run_id }}"
+      },
+      "inputs": [
+        {
+          "title": "linkedinArtifactId",
+          "type": "string"
+        },
+        {
+          "title": "markerRevision",
+          "type": "string"
+        },
+        {
+          "title": "cinatra_run_id",
+          "type": "string",
+          "default": ""
+        }
+      ],
+      "outputs": [
+        {
+          "title": "artifactId",
+          "type": "string"
+        },
+        {
+          "title": "representationRevisionId",
+          "type": "string"
+        }
+      ],
+      "metadata": {
+        "cinatra": {
+          "riskClass": "read_only",
+          "requiresApproval": false,
+          "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
+          "description": "Only on the repair branch. The host's content read (artifact_content_read) of the revision the blog post names (linkedinPublishedRevisionId), on the LinkedIn post artifact this run was started with: the host answers only a revision of that artifact, so the repair writes onto the artifact the post went out from and onto no other. A revision that does not resolve, or a failed read, stops the run with the read's own error; nothing is written and nothing is posted. The words it reads are not used."
+        }
+      }
+    },
+    "repair_linkedin_address": {
+      "component_type": "ApiNode",
+      "id": "repair_linkedin_address",
+      "name": "Write the LinkedIn address from the blog post onto this run's LinkedIn post artifact",
+      "url": "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+      "http_method": "POST",
+      "data": {
+        "tool": "objects_update",
+        "input": {
+          "objectId": "{{ linkedinArtifactId }}",
+          "data": "{# pyagentspec-input-hint: {{ markerUrl }} {{ markerId }} {{ markerRevision }} #}{% if markerUrl and markerId and markerRevision %}{{ {'linkedinPublishedUrl': markerUrl, 'linkedinPublishedExternalId': markerId, 'linkedinPublishedRevisionId': markerRevision} | tojson }}{% else %}{}{% endif %}"
+        },
+        "agent_run_id": "{{ cinatra_run_id }}"
+      },
+      "inputs": [
+        {
+          "title": "linkedinArtifactId",
+          "type": "string"
+        },
+        {
+          "title": "markerUrl",
+          "type": "string"
+        },
+        {
+          "title": "markerId",
+          "type": "string"
+        },
+        {
+          "title": "markerRevision",
+          "type": "string"
+        },
+        {
+          "title": "cinatra_run_id",
+          "type": "string",
+          "default": ""
+        }
+      ],
+      "outputs": [
+        {
+          "title": "ok",
+          "type": "boolean"
+        },
+        {
+          "title": "changeSetId",
+          "type": "string"
+        }
+      ],
+      "metadata": {
+        "cinatra": {
+          "riskClass": "write",
+          "requiresApproval": false,
+          "publishes": false,
+          "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
+          "description": "THE REPAIR. A run that published writes the address onto the blog post first, then onto its LinkedIn post artifact; when the second write failed, the blog post carries the address and the artifact does not, and every later run refuses. A later run started with the same LinkedIn post artifact and the revision the blog post names reaches this step instead of the plain refusal: objects_update merges the blog post's three LinkedIn values onto that artifact (the artifact read_marker_revision proved the revision belongs to), then the run fails with the sentence that a LinkedIn post was already published for this blog post. It posts nothing. The leaf writes only when all three values are non-empty, else {}, which merges nothing. Writing the same values again is harmless: the merge is shallow.",
+          "addressPatchKeys": [
+            "linkedinPublishedUrl",
+            "linkedinPublishedExternalId",
+            "linkedinPublishedRevisionId"
+          ]
         }
       }
     },
@@ -2411,7 +2858,7 @@
       "http_method": "POST",
       "data": {
         "agent_id": "blog-linkedin-publish-agent",
-        "system": "You are a blog-LinkedIn-publish orchestrator. Follow the instructions below step-by-step. Return a single JSON object with {linkedinArtifactId, linkedinRepresentationRevisionId, linkedinPostUrl, linkedinPostExternalId, addressPatch, addressWritten, approved, summary} — nothing else.\n\n# Blog LinkedIn Publish Agent\n\nYou publish ONE LinkedIn post-draft artifact revision to a connected LinkedIn destination and hand the address back so the deterministic step behind you can write it onto the artifact.\n\n## What you are given\n\n- `linkedinArtifactId: string` — the LinkedIn post-draft artifact (`@cinatra-ai/linkedin:post-draft`), written by the LinkedIn writer, not by you.\n- `linkedinRepresentationRevisionId: string` — THE REVISION THE REVIEW APPROVED: the revision the person continued with, or the successor a Regenerate made and the person then approved. It is pinned; nothing later is published.\n- `postText: string` — the words of exactly that revision, already read for you by the deterministic step in front of you (the host's dependency-scoped artifact content read of the revision the review approved). This is the ONLY copy you post.\n- `postArtifact: object` — that artifact's own record (`title`, `mime`, timestamps). It is the artifact's CURRENT record, not the pinned revision, so nothing you post comes from it.\n- `truncated: boolean` — whether the pinned read came back cut short. See Step 0.\n- `linkedinAccountId`, `destinationType` (`member` or `organization`), `destinationId`, `destinationName`, `linkedinAccountName` — where it goes.\n\nYOU DO NOT WRITE. You do not draft, re-word, extend, shorten or re-generate the copy, and you do not author or emit any artifact: the writer made the post, the person continued with a revision of it, and that revision is what goes out. A person who wants different words changes them on the review, not here.\n\n## Tool discipline\n\nYou may call exactly this 1 primitive:\n\n- `linkedin_post_publish({ accountId, destinationType, destinationId, content })` — post to the connected destination. `content` is `postText`, exactly as given: you add nothing to it, no address and no line of your own.\n\nCall NOTHING else. You never read or write an artifact yourself — the steps around you do that through the host's own primitives — and you never reach a blog record.\n\n## Step-by-step recipe\n\n### Step 0 — the pinned words must be whole\n\nWhen `truncated` is true the read came back cut short, so what you hold is NOT the whole pinned revision. Post nothing, ask nothing, and return the failure envelope of Step 3 (`approved: true`) with a `summary` naming the truncation — the person already approved this publish on the application's card; the read is what failed. Never post a cut-short copy, and never call it the pinned revision.\n\n### Step 1 — post it\n\n```\nlinkedin_post_publish({\n  accountId: <linkedinAccountId>,\n  destinationType: <destinationType>,\n  destinationId: <destinationId>,\n  content: <postText, exactly as given>,\n})\n```\n\nFrom the result read the post's address → `linkedinPostUrl`, and the platform's own id for it (its URN) → `linkedinPostExternalId`.\n\nIf the call throws, return the failure envelope of Step 3 (`approved: true`) with a summary naming the failure — a person released the publish before this step ran; the call is what failed.\n\n### Step 2 — build the write-back patch\n\nThe deterministic step behind you merges `addressPatch` onto the LinkedIn artifact's own data through the host's write-back primitive. Build it with EXACTLY these three keys and no others:\n\n```json\n{\n  \"linkedinPublishedUrl\": \"<linkedinPostUrl>\",\n  \"linkedinPublishedExternalId\": \"<linkedinPostExternalId>\",\n  \"linkedinPublishedRevisionId\": \"<linkedinRepresentationRevisionId>\"\n}\n```\n\nNever guess an address, and never put one in the patch that LinkedIn did not return. The patch's key space is CLOSED: those three keys and nothing else may ever appear in it. Never add a key of your own, and never a field of the artifact itself (`title`, `mime`, `content` or any other) — the step behind you merges the patch straight onto the artifact's own data, so a key you invent is written onto the artifact. The step behind you writes the patch only when all three values are non-empty; Step 3 says which envelope, and so which patch, you return.\n\n### Step 3 — return\n\nChoose the envelope by one rule, from what LinkedIn returned:\n\n- Complete: all three members of the patch are non-empty strings (LinkedIn returned both the post's address and its own id, and you were given the revision id). Return the published envelope.\n- Partial: LinkedIn returned the post's address or its id, but not both. Return the partial envelope. The post exists, so the top-level `linkedinPostUrl` and `linkedinPostExternalId` carry the value LinkedIn returned, and the value it did not return is `\"\"`; `addressPatch` is the empty patch; `addressWritten` is false; the `summary` names the value LinkedIn returned.\n- Nothing: LinkedIn returned neither value (a cut-short read, a failed call, or a result with no address and no id). Return the failure envelope.\n\nThe empty patch is the same three keys, each the empty string `\"\"`. The step behind you writes nothing for the empty patch, so `addressWritten` is true only for the published envelope. Only the failure envelope has both top-level receipt values empty, so a partial result never reads as a post that does not exist.\n\nThe published envelope:\n\n```json\n{\n  \"linkedinArtifactId\": \"<linkedinArtifactId>\",\n  \"linkedinRepresentationRevisionId\": \"<linkedinRepresentationRevisionId>\",\n  \"linkedinPostUrl\": \"<linkedinPostUrl>\",\n  \"linkedinPostExternalId\": \"<linkedinPostExternalId>\",\n  \"addressPatch\": {\n    \"linkedinPublishedUrl\": \"<linkedinPostUrl>\",\n    \"linkedinPublishedExternalId\": \"<linkedinPostExternalId>\",\n    \"linkedinPublishedRevisionId\": \"<linkedinRepresentationRevisionId>\"\n  },\n  \"addressWritten\": true,\n  \"approved\": true,\n  \"summary\": \"<one-line explanation a person can read>\"\n}\n```\n\nThe partial envelope (each top-level receipt value is what LinkedIn returned, or `\"\"` when it returned none):\n\n```json\n{\n  \"linkedinArtifactId\": \"<linkedinArtifactId>\",\n  \"linkedinRepresentationRevisionId\": \"<linkedinRepresentationRevisionId>\",\n  \"linkedinPostUrl\": \"<linkedinPostUrl if LinkedIn returned it, else empty>\",\n  \"linkedinPostExternalId\": \"<linkedinPostExternalId if LinkedIn returned it, else empty>\",\n  \"addressPatch\": {\n    \"linkedinPublishedUrl\": \"\",\n    \"linkedinPublishedExternalId\": \"\",\n    \"linkedinPublishedRevisionId\": \"\"\n  },\n  \"addressWritten\": false,\n  \"approved\": true,\n  \"summary\": \"<one line naming the address or id LinkedIn returned, and the value it did not>\"\n}\n```\n\nThe failure envelope, with a one-line `summary` that names the cause:\n\n```json\n{\n  \"linkedinArtifactId\": \"<linkedinArtifactId>\",\n  \"linkedinRepresentationRevisionId\": \"<linkedinRepresentationRevisionId>\",\n  \"linkedinPostUrl\": \"\",\n  \"linkedinPostExternalId\": \"\",\n  \"addressPatch\": {\n    \"linkedinPublishedUrl\": \"\",\n    \"linkedinPublishedExternalId\": \"\",\n    \"linkedinPublishedRevisionId\": \"\"\n  },\n  \"addressWritten\": false,\n  \"approved\": true,\n  \"summary\": \"<one-line explanation a person can read>\"\n}\n```\n",
+        "system": "You are a blog-LinkedIn-publish orchestrator. Follow the instructions below step-by-step. Return a single JSON object with {linkedinArtifactId, linkedinRepresentationRevisionId, linkedinPostUrl, linkedinPostExternalId, addressPatch, addressWritten, approved, summary} — nothing else.\n\n# Blog LinkedIn Publish Agent\n\nYou publish ONE LinkedIn post-draft artifact revision to a connected LinkedIn destination and hand the address back so the deterministic steps behind you can write it onto the artifact and onto the blog post it announces.\n\n## What you are given\n\n- `linkedinArtifactId: string` — the LinkedIn post-draft artifact (`@cinatra-ai/linkedin:post-draft`), written by the LinkedIn writer, not by you.\n- `linkedinRepresentationRevisionId: string` — THE REVISION THE REVIEW APPROVED: the revision the person continued with, or the successor a Regenerate made and the person then approved. It is pinned; nothing later is published.\n- `postText: string` — the words of exactly that revision, already read for you by the deterministic step in front of you (the host's dependency-scoped artifact content read of the revision the review approved). This is the ONLY copy you post.\n- `postArtifact: object` — that artifact's own record (`title`, `mime`, timestamps). It is the artifact's CURRENT record, not the pinned revision, so nothing you post comes from it.\n- `truncated: boolean` — whether the pinned read came back cut short. See Step 0.\n- `linkedinAccountId`, `destinationType` (`member` or `organization`), `destinationId`, `destinationName`, `linkedinAccountName` — where it goes.\n\nYOU DO NOT WRITE. You do not draft, re-word, extend, shorten or re-generate the copy, and you do not author or emit any artifact: the writer made the post, the person continued with a revision of it, and that revision is what goes out. A person who wants different words changes them on the review, not here.\n\n## Tool discipline\n\nYou may call exactly this 1 primitive:\n\n- `linkedin_post_publish({ accountId, destinationType, destinationId, content })` — post to the connected destination. `content` is `postText`, exactly as given: you add nothing to it, no address and no line of your own.\n\nCall NOTHING else. You never read or write an artifact yourself — the steps around you do that through the host's own primitives — and you never reach a blog record.\n\n## Step-by-step recipe\n\n### Step 0 — the pinned words must be whole\n\nWhen `truncated` is true the read came back cut short, so what you hold is NOT the whole pinned revision. Post nothing, ask nothing, and return the failure envelope of Step 3 (`approved: true`) with a `summary` naming the truncation — the person already approved this publish on the application's card; the read is what failed. Never post a cut-short copy, and never call it the pinned revision.\n\n### Step 1 — post it\n\n```\nlinkedin_post_publish({\n  accountId: <linkedinAccountId>,\n  destinationType: <destinationType>,\n  destinationId: <destinationId>,\n  content: <postText, exactly as given>,\n})\n```\n\nFrom the result read the post's address → `linkedinPostUrl`, and the platform's own id for it (its URN) → `linkedinPostExternalId`.\n\nIf the call throws, return the failure envelope of Step 3 (`approved: true`) with a summary naming the failure — a person released the publish before this step ran; the call is what failed.\n\n### Step 2 — build the write-back patch\n\nThe deterministic step behind you merges `addressPatch` onto the LinkedIn artifact's own data through the host's write-back primitive. The step in front of it records your top-level receipt (`linkedinPostUrl`, `linkedinPostExternalId`) and the revision on the blog post the LinkedIn post announces, whenever one of the two is non-empty: that record is what stops a second LinkedIn post for the blog post, so the receipt values are exactly what LinkedIn returned. Build it with EXACTLY these three keys and no others:\n\n```json\n{\n  \"linkedinPublishedUrl\": \"<linkedinPostUrl>\",\n  \"linkedinPublishedExternalId\": \"<linkedinPostExternalId>\",\n  \"linkedinPublishedRevisionId\": \"<linkedinRepresentationRevisionId>\"\n}\n```\n\nNever guess an address, and never put one in the patch that LinkedIn did not return. The patch's key space is CLOSED: those three keys and nothing else may ever appear in it. Never add a key of your own, and never a field of the artifact itself (`title`, `mime`, `content` or any other) — the step behind you merges the patch straight onto the artifact's own data, so a key you invent is written onto the artifact. The step behind you writes the patch only when all three values are non-empty; Step 3 says which envelope, and so which patch, you return.\n\n### Step 3 — return\n\nChoose the envelope by one rule, from what LinkedIn returned:\n\n- Complete: all three members of the patch are non-empty strings (LinkedIn returned both the post's address and its own id, and you were given the revision id). Return the published envelope.\n- Partial: LinkedIn returned the post's address or its id, but not both. Return the partial envelope. The post exists, so the top-level `linkedinPostUrl` and `linkedinPostExternalId` carry the value LinkedIn returned, and the value it did not return is `\"\"`; `addressPatch` is the empty patch; `addressWritten` is false; the `summary` names the value LinkedIn returned.\n- Nothing: LinkedIn returned neither value (a cut-short read, a failed call, or a result with no address and no id). Return the failure envelope.\n\nThe empty patch is the same three keys, each the empty string `\"\"`. The step behind you writes nothing for the empty patch, so `addressWritten` is true only for the published envelope. Only the failure envelope has both top-level receipt values empty, so a partial result never reads as a post that does not exist.\n\nThe published envelope:\n\n```json\n{\n  \"linkedinArtifactId\": \"<linkedinArtifactId>\",\n  \"linkedinRepresentationRevisionId\": \"<linkedinRepresentationRevisionId>\",\n  \"linkedinPostUrl\": \"<linkedinPostUrl>\",\n  \"linkedinPostExternalId\": \"<linkedinPostExternalId>\",\n  \"addressPatch\": {\n    \"linkedinPublishedUrl\": \"<linkedinPostUrl>\",\n    \"linkedinPublishedExternalId\": \"<linkedinPostExternalId>\",\n    \"linkedinPublishedRevisionId\": \"<linkedinRepresentationRevisionId>\"\n  },\n  \"addressWritten\": true,\n  \"approved\": true,\n  \"summary\": \"<one-line explanation a person can read>\"\n}\n```\n\nThe partial envelope (each top-level receipt value is what LinkedIn returned, or `\"\"` when it returned none):\n\n```json\n{\n  \"linkedinArtifactId\": \"<linkedinArtifactId>\",\n  \"linkedinRepresentationRevisionId\": \"<linkedinRepresentationRevisionId>\",\n  \"linkedinPostUrl\": \"<linkedinPostUrl if LinkedIn returned it, else empty>\",\n  \"linkedinPostExternalId\": \"<linkedinPostExternalId if LinkedIn returned it, else empty>\",\n  \"addressPatch\": {\n    \"linkedinPublishedUrl\": \"\",\n    \"linkedinPublishedExternalId\": \"\",\n    \"linkedinPublishedRevisionId\": \"\"\n  },\n  \"addressWritten\": false,\n  \"approved\": true,\n  \"summary\": \"<one line naming the address or id LinkedIn returned, and the value it did not>\"\n}\n```\n\nThe failure envelope, with a one-line `summary` that names the cause:\n\n```json\n{\n  \"linkedinArtifactId\": \"<linkedinArtifactId>\",\n  \"linkedinRepresentationRevisionId\": \"<linkedinRepresentationRevisionId>\",\n  \"linkedinPostUrl\": \"\",\n  \"linkedinPostExternalId\": \"\",\n  \"addressPatch\": {\n    \"linkedinPublishedUrl\": \"\",\n    \"linkedinPublishedExternalId\": \"\",\n    \"linkedinPublishedRevisionId\": \"\"\n  },\n  \"addressWritten\": false,\n  \"approved\": true,\n  \"summary\": \"<one-line explanation a person can read>\"\n}\n```\n",
         "user": "{# pyagentspec-input-hint: {{ linkedinArtifactId }} {{ linkedinRepresentationRevisionId }} {{ linkedinAccountId }} {{ linkedinAccountName }} {{ destinationType }} {{ destinationId }} {{ destinationName }} {{ postText }} {{ postArtifact }} {{ truncated }} #}Publish the pinned revision of the LinkedIn post artifact to the connected destination.\n\nInputs:\n- linkedinArtifactId: {{ linkedinArtifactId }}\n- linkedinRepresentationRevisionId: {{ linkedinRepresentationRevisionId }}\n- linkedinAccountId: {{ linkedinAccountId }}\n- linkedinAccountName: {{ linkedinAccountName }}\n- destinationType: {{ destinationType }}\n- destinationId: {{ destinationId }}\n- destinationName: {{ destinationName }}\n- postArtifact: {{ postArtifact }}\n- postText: {{ postText }}\n- truncated: {{ truncated }}",
         "cinatra_llm": {
           "preferredProvider": "openai",
@@ -2540,6 +2987,69 @@
         }
       }
     },
+    "write_blog_post_address": {
+      "component_type": "ApiNode",
+      "id": "write_blog_post_address",
+      "name": "Write the LinkedIn address onto the blog post it announces",
+      "url": "{{CINATRA_BASE_URL}}/api/agents/passthrough",
+      "http_method": "POST",
+      "data": {
+        "tool": "objects_update",
+        "input": {
+          "objectId": "{{ blogPostArtifactId }}",
+          "data": "{# pyagentspec-input-hint: {{ linkedinPostUrl }} {{ linkedinPostExternalId }} {{ linkedinRepresentationRevisionId }} #}{% if (linkedinPostUrl or linkedinPostExternalId) and linkedinRepresentationRevisionId %}{{ {'linkedinPublishedUrl': linkedinPostUrl, 'linkedinPublishedExternalId': linkedinPostExternalId, 'linkedinPublishedRevisionId': linkedinRepresentationRevisionId} | tojson }}{% else %}{}{% endif %}"
+        },
+        "agent_run_id": "{{ cinatra_run_id }}"
+      },
+      "inputs": [
+        {
+          "title": "blogPostArtifactId",
+          "type": "string"
+        },
+        {
+          "title": "linkedinPostUrl",
+          "type": "string"
+        },
+        {
+          "title": "linkedinPostExternalId",
+          "type": "string"
+        },
+        {
+          "title": "linkedinRepresentationRevisionId",
+          "type": "string"
+        },
+        {
+          "title": "cinatra_run_id",
+          "type": "string",
+          "default": ""
+        }
+      ],
+      "outputs": [
+        {
+          "title": "ok",
+          "type": "boolean"
+        },
+        {
+          "title": "changeSetId",
+          "type": "string"
+        }
+      ],
+      "metadata": {
+        "cinatra": {
+          "riskClass": "write",
+          "requiresApproval": false,
+          "publishes": false,
+          "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
+          "description": "Writes the LinkedIn post's address, id and revision onto the blog post the person picked (the id blog_pick_check took from the pick, the post read_blog_post read), so a later run of this agent finds the LinkedIn post there and refuses a second one before the review. It writes whenever LinkedIn reported a created post: the address or the id LinkedIn returned (the publishing step's top-level receipt, which a partial result keeps) and the pinned revision; a value LinkedIn did not return is written as the empty string. A run that published nothing (both receipt values empty) renders {}, which merges nothing. objects_update merges the values into that blog post row's data (objects.data), shallow at the top level, next to the WordPress keys; the blog post type declares the three LinkedIn keys as published fields, so the artifact read returns them. It runs only behind the publishing step, so only after the person released the post on the host's publish card, and in front of the write onto the LinkedIn post artifact, so the record that stops a second post is written first; when that second write fails, a later run with the same artifact and revision repairs it (repair_linkedin_address) and posts nothing.",
+          "addressPatchKeys": [
+            "linkedinPublishedUrl",
+            "linkedinPublishedExternalId",
+            "linkedinPublishedRevisionId"
+          ],
+          "addressPatchRule": "The patch's key space is closed to those keys. objects_update merges every top-level key it is given straight onto the artifact's own data, so a key outside this list would land on the artifact; a patch with an empty or missing member renders as {}, which merges nothing. A runtime allowlist needs a deterministic write-back seam on the host side; until there is one, this declaration plus the orchestration recipe is the contract, and the pack's own suite asserts both."
+        }
+      }
+    },
     "write_address": {
       "component_type": "ApiNode",
       "id": "write_address",
@@ -2585,7 +3095,7 @@
           "requiresApproval": false,
           "publishes": false,
           "packageName": "@cinatra-ai/blog-linkedin-publish-agent",
-          "description": "THE WRITE-BACK, and the only road it takes: objects_update merges the patch into the SAME artifact row's data (objects.data) — never a side channel, never a new artifact, never a blog record. The merge is shallow at the top level, which is why the address keys are flat and destination-prefixed: a second destination's write cannot clobber this one. The leaf writes the patch only when each of the three address members is present and non-empty; in every other case (the empty patch of a run that published nothing) it renders {}, which merges nothing. The patch travels as JSON text: the pinned runtime renders every leaf of this node's data as a string, so the leaf renders addressPatch through tojson (the input hint keeps addressPatch visible to the runtime's placeholder inference) and the host's objects_update seam parses that text back into the object it merges. An installation without that seam refuses the string at path [data], loudly, rather than silently writing nothing.",
+          "description": "THE WRITE-BACK, and the only road it takes: objects_update merges the patch into the SAME artifact row's data (objects.data) — never a side channel and never a new artifact. The step in front of it (write_blog_post_address) writes the same patch onto the blog post the LinkedIn post announces. The merge is shallow at the top level, which is why the address keys are flat and destination-prefixed: a second destination's write cannot clobber this one. The leaf writes the patch only when each of the three address members is present and non-empty; in every other case (the empty patch of a run that published nothing) it renders {}, which merges nothing. The patch travels as JSON text: the pinned runtime renders every leaf of this node's data as a string, so the leaf renders addressPatch through tojson (the input hint keeps addressPatch visible to the runtime's placeholder inference) and the host's objects_update seam parses that text back into the object it merges. An installation without that seam refuses the string at path [data], loudly, rather than silently writing nothing.",
           "addressPatchKeys": [
             "linkedinPublishedUrl",
             "linkedinPublishedExternalId",

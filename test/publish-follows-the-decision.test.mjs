@@ -73,6 +73,7 @@ const ANSWER_CHECK = "review_answer_check";
 const ANSWER_BRANCH = "review_answer_branch";
 const READ_TEXT = "read_post_text";
 const PUBLISH = "publish";
+const WRITE_BLOG = "write_blog_post_address";
 const WRITE_BACK = "write_address";
 const END = "end";
 const CHAIN = [
@@ -97,6 +98,7 @@ const CHAIN = [
   ANSWER_BRANCH,
   READ_TEXT,
   PUBLISH,
+  WRITE_BLOG,
   WRITE_BACK,
   END,
 ];
@@ -113,6 +115,8 @@ const FIRST_ENDINGS = {
   blog_posts_unreadable: [POSTS_BRANCH, CHOICE],
   blog_post_not_picked: [PICK_BRANCH, READ_BLOG_POST],
   blog_post_not_published: [ADDRESS_BRANCH, GATHER_REVIEW],
+  // A blog post that already has its LinkedIn post (cinatra-ai/cinatra#6392, step 4).
+  blog_post_already_on_linkedin: [ADDRESS_BRANCH, GATHER_REVIEW],
 };
 const ENDINGS = [...Object.keys(FIRST_ENDINGS), ...REVIEW_ENDINGS];
 // The branching step in front of each closing message's refusal.
@@ -122,6 +126,13 @@ const BRANCH_OF = (id) => (Object.hasOwn(FIRST_ENDINGS, id) ? FIRST_ENDINGS[id][
 // message behind it runs only if that call ever answers success.
 const REFUSALS = ENDINGS.map((id) => `refuse_${id}`);
 const REFUSAL_OF = (id) => `refuse_${id}`;
+// The repair branch of a blog post whose LinkedIn post went out from this run's
+// artifact but whose write onto the artifact failed: it writes the address
+// from the blog post, then fails the run with the refusal of a second post.
+const READ_MARKER = "read_marker_revision";
+const REPAIR = "repair_linkedin_address";
+const REPAIR_STEPS = [READ_MARKER, REPAIR];
+const ALREADY = "blog_post_already_on_linkedin";
 
 const POST_TOOL = "linkedin_post_publish";
 
@@ -183,10 +194,10 @@ const publish = steps[PUBLISH];
 
 test("the flow is the one chain of steps this suite names, whose branches (the three checks of the blog post and the check of the review's answer) only end the run, with no nested flow (red: a step added or removed, an edge around the publish step, another branching step or branch, a nested flow or a third waiting step)", () => {
   const nodeIds = (oas.nodes ?? []).map(refOf);
-  expect([...nodeIds].sort()).toEqual([...CHAIN, ...REFUSALS, ...ENDINGS].sort());
-  expect(Object.keys(steps).sort()).toEqual([...CHAIN, ...REFUSALS, ...ENDINGS].sort());
+  expect([...nodeIds].sort()).toEqual([...CHAIN, ...REFUSALS, ...ENDINGS, ...REPAIR_STEPS].sort());
+  expect(Object.keys(steps).sort()).toEqual([...CHAIN, ...REFUSALS, ...ENDINGS, ...REPAIR_STEPS].sort());
   expect(refOf(oas.start_node)).toBe(START);
-  const offChain = [...REFUSALS, ...ENDINGS];
+  const offChain = [...REFUSALS, ...ENDINGS, ...REPAIR_STEPS];
   const chainEdges = edges.filter((e) => !offChain.includes(e.to) && !offChain.includes(e.from));
   expect(chainEdges.map((e) => `${e.from}>${e.to}`)).toEqual(CHAIN.slice(1).map((id, i) => `${CHAIN[i]}>${id}`));
   expect(chainEdges.filter((e) => e.branch !== undefined)).toEqual([
@@ -198,8 +209,19 @@ test("the flow is the one chain of steps this suite names, whose branches (the t
   // Every other branch of each check goes to a step that fails the run with the
   // closing message's sentence, then to that closing message, which goes only
   // to the end.
+  const refusalsOf = {};
   for (const [ending, [from, wayOn]] of Object.entries(FIRST_ENDINGS)) {
-    expect(outOf(from).filter((e) => e.to !== wayOn).map((e) => e.to), ending).toEqual([REFUSAL_OF(ending)]);
+    (refusalsOf[from] ??= { wayOn, refusals: [] }).refusals.push(REFUSAL_OF(ending));
+  }
+  refusalsOf[ADDRESS_BRANCH].refusals.push(READ_MARKER);
+  // The repair branch: the proof read, the write onto the artifact, then the refusal of a second post.
+  expect(outOf(ADDRESS_BRANCH).filter((e) => e.to === READ_MARKER)).toEqual([{ from: ADDRESS_BRANCH, to: READ_MARKER, branch: "repair" }]);
+  expect(outOf(READ_MARKER)).toEqual([{ from: READ_MARKER, to: REPAIR, branch: undefined }]);
+  expect(outOf(REPAIR)).toEqual([{ from: REPAIR, to: REFUSAL_OF(ALREADY), branch: undefined }]);
+  expect(into(READ_MARKER).map((e) => e.from)).toEqual([ADDRESS_BRANCH]);
+  expect(into(REPAIR).map((e) => e.from)).toEqual([READ_MARKER]);
+  for (const [from, { wayOn, refusals }] of Object.entries(refusalsOf)) {
+    expect(outOf(from).filter((e) => e.to !== wayOn).map((e) => e.to).sort(), from).toEqual([...refusals].sort());
   }
   expect(outOf(ANSWER_BRANCH).filter((e) => e.to !== READ_TEXT).map((e) => e.to).sort()).toEqual(REVIEW_ENDINGS.map(REFUSAL_OF).sort());
   for (const id of ENDINGS) {
@@ -207,7 +229,7 @@ test("the flow is the one chain of steps this suite names, whose branches (the t
     expect(steps[refusal].component_type, refusal).toBe("ApiNode");
     expect(steps[refusal].data.tool, refusal).toBe("run_refuse");
     expect(steps[refusal].data.input, refusal).toEqual({ sentence: steps[id].message });
-    expect(into(refusal).map((e) => e.from), refusal).toEqual([BRANCH_OF(id)]);
+    expect(into(refusal).map((e) => e.from).sort(), refusal).toEqual((id === ALREADY ? [BRANCH_OF(id), REPAIR] : [BRANCH_OF(id)]).sort());
     expect(outOf(refusal), refusal).toEqual([{ from: refusal, to: id, branch: undefined }]);
     expect(steps[id].component_type, id).toBe("OutputMessageNode");
     expect(into(id).map((e) => e.from), id).toEqual([refusal]);
@@ -231,7 +253,8 @@ test("the flow is the one chain of steps this suite names, whose branches (the t
 
 test("the publish step is the only model step and is reached only from the read of the pinned words (red: a second way into the publish step, or a second model step)", () => {
   expect(into(PUBLISH).map((e) => e.from)).toEqual([READ_TEXT]);
-  expect(outOf(PUBLISH).map((e) => e.to)).toEqual([WRITE_BACK]);
+  expect(outOf(PUBLISH).map((e) => e.to)).toEqual([WRITE_BLOG]);
+  expect(outOf(WRITE_BLOG).map((e) => e.to)).toEqual([WRITE_BACK]);
   expect(apiSteps().filter(([, c]) => isModelStep(c)).map(([id]) => id)).toEqual([PUBLISH]);
   expect(publish.component_type).toBe("ApiNode");
   expect(publish.metadata?.cinatra?.riskClass).toBe("write");
@@ -256,10 +279,13 @@ test("the steps around the publish step are the host's own reads (the read of th
     [GATHER_REVIEW]: "artifacts_get",
     [READ_RECORD]: "artifacts_get",
     [READ_TEXT]: "artifact_content_read",
+    [READ_MARKER]: "artifact_content_read",
+    [REPAIR]: "objects_update",
+    [WRITE_BLOG]: "objects_update",
     [WRITE_BACK]: "objects_update",
     ...Object.fromEntries(REFUSALS.map((id) => [id, "run_refuse"])),
   });
-  for (const id of [LIST_POSTS, READ_BLOG_POST, GATHER_REVIEW, READ_RECORD, READ_TEXT, ...REFUSALS]) expect(steps[id].metadata.cinatra.riskClass).toBe("read_only");
+  for (const id of [LIST_POSTS, READ_BLOG_POST, GATHER_REVIEW, READ_RECORD, READ_TEXT, READ_MARKER, ...REFUSALS]) expect(steps[id].metadata.cinatra.riskClass).toBe("read_only");
   // No step runs the pack's code: the pack declares no tool module, and the
   // check of the review's answer is made of flow steps.
   expect(
