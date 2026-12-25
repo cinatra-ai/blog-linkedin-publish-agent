@@ -5,7 +5,7 @@
   "description": "Publishes the LinkedIn post ARTIFACT revision a person continued with to a connected LinkedIn destination and writes the address back onto that artifact and onto the blog post it announces, refusing a blog post that already has a LinkedIn post. Takes an artifact reference (linkedinArtifactId + linkedinRepresentationRevisionId), posts the revision the host's review approved (that revision, or the successor a Regenerate made), waits at the host's publish confirmation before anything goes out, posts through the LinkedIn connector, and merges the address onto the artifact's data. Returns a receipt, never a new artifact — the LinkedIn writer authors the post, this agent does not.",
   "type": "module",
   "scripts": {
-    "test": "vitest run"
+    "test": "sh -c \"vitest run\""
   },
   "files": [
     "cinatra",
