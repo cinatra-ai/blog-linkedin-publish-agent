@@ -133,6 +133,12 @@ const blogPostRead = (posts) => async ({ artifactId, objectType }) => {
 };
 
 /** The choice's answer as the host builds it (hitl-gate-submit.ts choiceGateAnswerFromAction), as JSON text. */
+/** The stored answer the host resumes a step with when files were attached to it (cinatra-ai/cinatra#7570). */
+const withFile = (text) =>
+  JSON.stringify({
+    text,
+    attachments: [{ artifactId: "file-1", representationRevisionId: "file-rev-1", digest: "sha256:0", mime: "text/plain", originKind: "upload" }],
+  });
 const pickOf = (id, title = "A blog post") => JSON.stringify({ selected: [{ id, title }] });
 const ORIGINAL = "rev-original";
 const SUCCESSOR = "rev-successor";
@@ -1152,6 +1158,20 @@ test("one pick is required: an answer that picks no offered row, or more than on
     expect(run.refusal).toBe(FIRST_ENDINGS[NOT_PICKED]);
     expect(run.reads).toEqual([LIST_READ]);
     expectNothingPosted(run);
+  }
+});
+
+// red-first-pin: a post picked with an attached file ended the run as nothing picked (cinatra-ai/cinatra#7570)
+test("a blog post picked with an attached file is the same pick, and only an offered one is taken (red: the pick is lost beside a file)", async () => {
+  const run = await runToThePublishCard({ reviewDecision: approval(THE_TARGET), blogPick: withFile(pickOf(BLOG_POST)) });
+  expect(run.refusal).toBeNull();
+  expect(run.failure).toBeNull();
+  expect(run.steps.at(-1)).toBe(PUBLISH);
+  expect(run.card).not.toBeNull();
+  for (const pick of [pickOf("art-other"), JSON.stringify({ selected: [] })]) {
+    const refused = await runToThePublishCard({ reviewDecision: approval(THE_TARGET), blogPick: withFile(pick) });
+    expect(refused.refusal).toBe(FIRST_ENDINGS[NOT_PICKED]);
+    expectNothingPosted(refused);
   }
 });
 
