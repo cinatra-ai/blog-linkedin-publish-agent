@@ -140,11 +140,9 @@ test("the card's rows are declared in the compiler's form, from the step's own i
     expect(seen.has(row.input), "no input shown twice").toBe(false);
     seen.add(row.input);
   }
-  // The two rows the drawing draws: the post, and where it goes.
-  expect(rows).toEqual([
-    { label: "Post", input: "postText" },
-    { label: "Destination", input: "destinationName" },
-  ]);
+  // The host puts the approved post on the card itself, so the pack's one row
+  // is where it goes.
+  expect(rows).toEqual([{ label: "Destination", input: "destinationName" }]);
   // The key is valid only beside publishes: true; nothing else carries it.
   const carriers = everyObject(oas)
     .filter(([, o]) => o.cinatra && typeof o.cinatra === "object" && has(o.cinatra, "publishRows"))
