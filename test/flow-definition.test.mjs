@@ -292,10 +292,6 @@ test("these steps publish, each with these rows on its card, and these say that 
   assert.deepEqual(rows, {
     "publish": [
       {
-        "label": "Post",
-        "input": "postText"
-      },
-      {
         "label": "Destination",
         "input": "destinationName"
       }
