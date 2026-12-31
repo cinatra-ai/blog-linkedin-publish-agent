@@ -6,7 +6,8 @@
 //   - the host's flow compiler: `metadata.cinatra.publishes` is the JSON
 //     boolean `true` on the publishing step, a top-level node of an action
 //     kind; beside it, `metadata.cinatra.publishRows` lists the one or two rows
-//     the card shows, each `{ label, input }`, the label one line of 1 to 60
+//     the card shows, each `{ label, input }`, with `kind: "artifacts"` beside
+//     them on a row that shows an item, the label one line of 1 to 60
 //     characters with no edge space, the input the title of one of that
 //     step's own inputs (the values the stop holds), no input twice. The key
 //     is refused anywhere else.
@@ -127,10 +128,9 @@ test("the card's rows are declared in the compiler's form, from the step's own i
   const inputs = new Set(titles(publish.inputs));
   const seen = new Set();
   for (const row of rows) {
-    expect(Object.keys(row).sort(), "exactly the keys label and input").toEqual([
-      "input",
-      "label",
-    ]);
+    expect(Object.keys(row).sort(), "an items row has a kind, a label and an input, a text row a label and an input").toEqual(
+      row.kind === "artifacts" ? ["input", "kind", "label"] : ["input", "label"],
+    );
     expect(typeof row.label).toBe("string");
     expect(row.label.length).toBeGreaterThanOrEqual(1);
     expect(row.label.length).toBeLessThanOrEqual(60);
@@ -140,9 +140,9 @@ test("the card's rows are declared in the compiler's form, from the step's own i
     expect(seen.has(row.input), "no input shown twice").toBe(false);
     seen.add(row.input);
   }
-  // The host puts the approved post on the card itself, so the pack's one row
-  // is where it goes.
-  expect(rows).toEqual([{ label: "Destination", input: "destinationName" }]);
+  // The declared rows are the card's only rows: the approved post itself, as an
+  // item (cinatra-ai/cinatra#7458), and where it goes. No row repeats its text.
+  expect(rows).toEqual([{ kind: "artifacts", label: "Post", input: "approvedPost" }, { label: "Destination", input: "destinationName" }]);
   // The key is valid only beside publishes: true; nothing else carries it.
   const carriers = everyObject(oas)
     .filter(([, o]) => o.cinatra && typeof o.cinatra === "object" && has(o.cinatra, "publishRows"))

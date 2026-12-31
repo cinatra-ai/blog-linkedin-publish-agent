@@ -513,9 +513,10 @@ test("after Regenerate and an approval of the successor, the read, the card's Po
   expect(run.refusal).toBeNull();
   expect(run.steps).toEqual([...FIRST_STEPS, GATHER, REVIEW, RECORD, WRAP, CHECK, BRANCH, READ, PUBLISH]);
   expect(run.reads).toEqual(APPROVED_READS(SUCCESSOR));
-  expect(Object.keys(run.card), "the pack shows the destination only").toEqual(["Destination"]);
+  expect(Object.keys(run.card), "the card shows the post and its destination").toEqual(["Post", "Destination"]);
   expect(run.publishInputs.postText).toBe(WORDS[SUCCESSOR]);
   expect(run.publishInputs.linkedinArtifactId).toBe(ARTIFACT);
+  expect(run.card.Post, "the card shows the approved revision").toEqual([{ artifactId: ARTIFACT, representationRevisionId: SUCCESSOR }]);
   expect(run.publishInputs.linkedinRepresentationRevisionId, "the address patch names the revision that went out").toBe(
     SUCCESSOR,
   );
@@ -533,9 +534,10 @@ test("an approval of the revision the run started with publishes that revision, 
   });
   expect(run.refusal).toBeNull();
   expect(run.reads).toEqual(APPROVED_READS(ORIGINAL));
-  expect(Object.keys(run.card), "the pack shows the destination only").toEqual(["Destination"]);
+  expect(Object.keys(run.card), "the card shows the post and its destination").toEqual(["Post", "Destination"]);
   expect(run.publishInputs.postText).toBe(WORDS[ORIGINAL]);
   expect(run.publishInputs.linkedinRepresentationRevisionId).toBe(ORIGINAL);
+  expect(run.card.Post).toEqual([{ artifactId: ARTIFACT, representationRevisionId: ORIGINAL }]);
 
   expect(into(WRAP), "the check takes the review's answer").toContain(`${REVIEW}.${node(REVIEW).outputs[0].title}`);
   expect(into(READ), "the read takes the revision the check took from the answer").toEqual([
@@ -877,7 +879,9 @@ test("the publishing step and the write-back take the approved artifact and revi
   expect(into(PUBLISH, "postArtifact")).toEqual([`${RECORD}.artifact`]);
   expect(into(WRITE, "linkedinArtifactId")).toEqual([`${READ}.artifactId`]);
   const cardInputs = (node(PUBLISH).metadata.cinatra.publishRows ?? []).map((r) => r.input);
-  expect(cardInputs).toEqual(["destinationName"]);
+  expect(into(PUBLISH, "approvedPost"), "the item on the card is the one the review approved").toEqual([`${CHECK}.approvedPost`]);
+  expect(node(PUBLISH).data.user, "the step is handed the item its card shows").toContain("- approvedPost: {{ approvedPost | tojson }}");
+  expect(cardInputs).toEqual(["approvedPost", "destinationName"]);
 });
 
 test("the read is the host's own content read of the approved revision, bound to the LinkedIn post type, behind the check (red: package code, a revision from the start inputs, or a read in front of the check)", () => {
@@ -1085,7 +1089,7 @@ test("a published pick posts once: the run goes on to the review and reaches the
   // The words posted are the approved revision's, unchanged: the publishing step
   // is given no address, and its instruction posts postText as given.
   expect(run.publishInputs.postText).toBe(WORDS[SUCCESSOR]);
-  expect(Object.keys(run.card), "the pack shows the destination only").toEqual(["Destination"]);
+  expect(Object.keys(run.card), "the card shows the post and its destination").toEqual(["Post", "Destination"]);
   expect(Object.hasOwn(run.publishInputs, "blogPostUrl"), "the publishing step is given no blog address").toBe(false);
   expect(Object.values(run.publishInputs).some((v) => typeof v === "string" && v.includes(address))).toBe(false);
   const instruction = `${node(PUBLISH).data.system}\n${node(PUBLISH).data.user}`;
