@@ -292,6 +292,11 @@ test("these steps publish, each with these rows on its card, and these say that 
   assert.deepEqual(rows, {
     "publish": [
       {
+        "kind": "artifacts",
+        "label": "Post",
+        "input": "approvedPost"
+      },
+      {
         "label": "Destination",
         "input": "destinationName"
       }
@@ -349,6 +354,7 @@ You publish ONE LinkedIn post-draft artifact revision to a connected LinkedIn de
 - \`linkedinRepresentationRevisionId: string\` — THE REVISION THE REVIEW APPROVED: the revision the person continued with, or the successor a Regenerate made and the person then approved. It is pinned; nothing later is published.
 - \`postText: string\` — the words of exactly that revision, already read for you by the deterministic step in front of you (the host's dependency-scoped artifact content read of the revision the review approved). This is the ONLY copy you post.
 - \`postArtifact: object\` — that artifact's own record (\`title\`, \`mime\`, timestamps). It is the artifact's CURRENT record, not the pinned revision, so nothing you post comes from it.
+- \`approvedPost: array\` — the approved post and its approved revision, as a list of one: the item the card in front of you showed. It is there for the card only: put nothing of \`approvedPost\` into the post. What you post is \`postText\`.
 - \`truncated: boolean\` — whether the pinned read came back cut short. See Step 0.
 - \`linkedinAccountId\`, \`destinationType\` (\`member\` or \`organization\`), \`destinationId\`, \`destinationName\`, \`linkedinAccountName\` — where it goes.
 
@@ -565,6 +571,7 @@ test("the steps run in this order and hand on these values", () => {
     "read_post_text.representationRevisionId > publish.linkedinRepresentationRevisionId",
     "read_post_text.text > publish.postText",
     "read_post_text.truncated > publish.truncated",
+    "review_answer_check.approvedPost > publish.approvedPost",
     "review_answer_check.artifactId > read_post_text.artifactId",
     "review_answer_check.representationRevisionId > read_post_text.representationRevisionId",
     "review_answer_check.verdict > review_answer_branch.verdict",
