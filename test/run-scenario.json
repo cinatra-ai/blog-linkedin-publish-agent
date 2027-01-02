@@ -1,0 +1,112 @@
+{
+  "start": {
+    "linkedinArtifactId": "example-linkedin-post",
+    "linkedinRepresentationRevisionId": "example-revision-1",
+    "linkedinAccountId": "example-account",
+    "linkedinAccountName": "Example Account",
+    "destinationType": "organization",
+    "destinationId": "example-organisation",
+    "destinationName": "Example Organisation"
+  },
+  "answers": [
+    "{\"selected\": [{\"id\": \"example-blog-post\", \"title\": \"Summer opening hours\"}]}",
+    "{\"approved\": true, \"review\": {\"envelopeVersion\": 1, \"decision\": \"approved\", \"targets\": [{\"artifactId\": \"example-linkedin-post\", \"representationRevisionId\": \"example-revision-1\"}]}}",
+    "Allow."
+  ],
+  "steps": {
+    "list_blog_posts": {
+      "tool": "artifacts_list",
+      "answer": {
+        "artifacts": [
+          {
+            "artifactId": "example-blog-post",
+            "title": "Summer opening hours",
+            "wordpressPublishedUrl": "https://site.example.com/summer-opening-hours"
+          }
+        ]
+      }
+    },
+    "read_blog_post": {
+      "tool": "artifacts_get",
+      "answer": {
+        "artifact": {
+          "artifactId": "example-blog-post",
+          "title": "Summer opening hours",
+          "wordpressPublishedUrl": "https://site.example.com/summer-opening-hours"
+        }
+      }
+    },
+    "gather_review_target": {
+      "tool": "artifacts_get",
+      "answer": {
+        "reviewTargets": "[{\"artifactId\": \"example-linkedin-post\", \"representationRevisionId\": \"example-revision-1\"}]"
+      }
+    },
+    "read_post_record": {
+      "tool": "artifacts_get",
+      "answer": {
+        "artifact": {
+          "artifactId": "example-linkedin-post",
+          "title": "Summer opening hours",
+          "mime": "text/plain"
+        }
+      }
+    },
+    "read_post_text": {
+      "tool": "artifact_content_read",
+      "answer": {
+        "artifactId": "example-linkedin-post",
+        "representationRevisionId": "example-revision-1",
+        "text": "Our summer opening hours start on Monday.\nWe're open from nine & close at six.",
+        "truncated": false
+      }
+    },
+    "publish": {
+      "answer": {
+        "linkedinArtifactId": "example-linkedin-post",
+        "linkedinRepresentationRevisionId": "example-revision-1",
+        "linkedinPostUrl": "https://social.example.com/posts/1",
+        "linkedinPostExternalId": "example-share-1",
+        "addressPatch": {
+          "linkedinPublishedUrl": "https://social.example.com/posts/1",
+          "linkedinPublishedExternalId": "example-share-1",
+          "linkedinPublishedRevisionId": "example-revision-1"
+        },
+        "addressWritten": true,
+        "approved": true,
+        "summary": "The post is published."
+      },
+      "calls": [
+        {
+          "tool": "linkedin_post_publish",
+          "input": {
+            "accountId": "{{ linkedinAccountId }}",
+            "destinationType": "{{ destinationType }}",
+            "destinationId": "{{ destinationId }}",
+            "content": "{{ postText }}"
+          }
+        }
+      ]
+    },
+    "write_blog_post_address": {
+      "tool": "objects_update",
+      "answer": { "ok": true, "changeSetId": "example-change-1" }
+    },
+    "write_address": {
+      "tool": "objects_update",
+      "answer": { "ok": true, "changeSetId": "example-change-2" }
+    }
+  },
+  "outsideCalls": [
+    {
+      "step": "publish",
+      "tool": "linkedin_post_publish",
+      "input": {
+        "accountId": "example-account",
+        "destinationType": "organization",
+        "destinationId": "example-organisation",
+        "content": "Our summer opening hours start on Monday.\nWe're open from nine & close at six."
+      }
+    }
+  ]
+}
